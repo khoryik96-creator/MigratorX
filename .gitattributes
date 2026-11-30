@@ -1,0 +1,7 @@
+# Windows launchers need CRLF line endings
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Prebuilt binaries
+*.exe binary
+*.zip binary
