@@ -2,7 +2,7 @@
 
 > **About this repository:** it holds the packaged Windows x64 build only.
 > The source is `tools/jobadder-migrator` in the HyPlug repository, branch
-> `claude/intelligent-cori-ct1tqe` (commit `2ccc8e9`), so the *Develop and
+> `claude/jobadder-regional-api` (commit `a1626b0`), so the *Develop and
 > verify* commands further down must be run there, not from here. It is built
 > with `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath
 > -buildvcs=false -ldflags='-s -w'` on Go 1.27.3, which reproduces this exact
@@ -11,7 +11,7 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `0fb73ea17baca686ae8dd70330132c9f9ff23cc3c5e10d99a632e59d57d04219` (also in `SHA256SUMS`) |
+> | SHA-256 | `d4c8ae86e8f3f1aa0ce739a1d2be2ecde4e973d04532c40e1c879fc4fc7b262c` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com` and JobAdder's object-storage redirects; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
