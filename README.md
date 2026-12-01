@@ -1,12 +1,11 @@
 # HyPlug Migration: JobAdder extraction
 
-> **About this repository:** it holds the packaged Windows x64 build only.
-> The source is `tools/jobadder-migrator` in the HyPlug repository, branch
-> `claude/jobadder-pilot-links` (commit `21c89c9`), so the *Develop and
-> verify* commands further down must be run there, not from here. It is built
-> with `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath
-> -buildvcs=false -ldflags='-s -w'` on Go 1.27.3, which reproduces this exact
-> file.
+> **About this repository:** the ready-to-run Windows tool is in this folder
+> (`HiringPlugMigration.exe` and the `.bat` launchers); its Go source, tests and
+> web interface are in [`source/`](source). The executable is built from
+> `source/` with Go 1.27.3 and
+> `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w'`,
+> which reproduces it byte for byte; CI checks this on every push.
 >
 > | | |
 > |---|---|
@@ -66,7 +65,8 @@ Open **Pilot.bat** for the dedicated candidate pilot. Use **Sign in to
 JobAdder** to verify your agency. This launcher uses a new `pilot-v2`
 workspace, with its own passphrase and extraction checkpoints.
 Pick up to 20 candidates by JobAdder ID or candidate page link, then download
-the manifest and all object parts. The pilot follows candidate CVs, notes and note attachments.
+the manifest and all object parts. The pilot follows candidate CVs, notes and
+note attachments.
 Use a fresh extraction after this update. Older saved checkpoints and exports
 can contain incomplete file copies and should be kept as evidence only.
 The Windows package exports files from JobAdder. The HyPlug staging importer
@@ -225,33 +225,43 @@ responses, category paging and its original discovery evidence downloads.
 
 ## Develop and verify
 
-From this folder:
+The source is in `source/` (Go 1.27.3). From that folder:
 
 ```sh
 go vet ./...
+node --check web/app.js && node --check web/extraction.js
 go test -race ./...
-go build -trimpath -o dist/HiringPlugMigration .
 ```
 
-From the repository root, `task verify` also checks this module and cross-builds
-`tools/jobadder-migrator/dist/HiringPlugMigration.exe` for Windows x64.
-`task build:migrator` runs just that build. Race tests require a supported Go
-host/toolchain; `go test ./...` also runs on Windows CI.
-
-The browser check needs the repository's existing web Playwright installation:
+Rebuild the executable and check it still matches `SHA256SUMS`. A changed
+source must produce a new executable: copy it to the repository root and
+update `SHA256SUMS` in the same commit.
 
 ```sh
-node tools/jobadder-migrator/test/browser-smoke.cjs \
-  tools/jobadder-migrator/dist/HiringPlugMigration /tmp/jobadder-ui-check
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags='-s -w' -o ../HiringPlugMigration.exe .
+(cd .. && sha256sum -c SHA256SUMS)
+```
+
+The browser check drives the real interface with Playwright's Chromium:
+
+```sh
+npm install --prefix /tmp/pw @playwright/test@1.63.0
+npx --prefix /tmp/pw playwright install chromium
+go build -trimpath -o dist/HiringPlugMigration .
+HP_PLAYWRIGHT_PACKAGE=/tmp/pw/node_modules/@playwright/test \
+  node test/browser-smoke.cjs dist/HiringPlugMigration /tmp/jobadder-ui-check
 ```
 
 It uses synthetic data only and checks unlock/connect screens, inventory,
-pause/resume, full extraction, exact native IDs/files, 30-area/240-route coverage,
-provider intake, manifest/object downloads and mobile layout. It does not
-test real JobAdder consent or promise that every account exposes every endpoint.
+pause/resume, full extraction, the candidate pilot, exact native IDs/files,
+30-area/240-route coverage, provider intake, manifest/object downloads and
+mobile layout. It does not test real JobAdder consent or promise that every
+account exposes every endpoint. CI (`.github/workflows/ci.yml`) runs all of the
+above on Linux and the tests on Windows.
 
-The full migration architecture and remaining stages are documented in
-`docs/jobadder-migration.md` in the HyPlug repository.
+The full migration plan, including the HyPlug import that is still to be
+built, is in `docs/jobadder-migration.md` in the HyPlug repository.
 
 ## Coverage and interrupted downloads
 
