@@ -2,7 +2,7 @@
 
 > **About this repository:** it holds the packaged Windows x64 build only.
 > The source is `tools/jobadder-migrator` in the HyPlug repository, branch
-> `claude/jobadder-regional-api` (commit `a1626b0`), so the *Develop and
+> `claude/jobadder-pilot-links` (commit `21c89c9`), so the *Develop and
 > verify* commands further down must be run there, not from here. It is built
 > with `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath
 > -buildvcs=false -ldflags='-s -w'` on Go 1.27.3, which reproduces this exact
@@ -11,7 +11,7 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `d4c8ae86e8f3f1aa0ce739a1d2be2ecde4e973d04532c40e1c879fc4fc7b262c` (also in `SHA256SUMS`) |
+> | SHA-256 | `c1bec3d532426b092de474053245e4b744070e0b5dd17c0ea7de12a7ffa19bfb` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com` and JobAdder's object-storage redirects; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
@@ -65,8 +65,8 @@ cross-build alone does not establish compatibility with your particular PC.
 Open **Pilot.bat** for the dedicated candidate pilot. Use **Sign in to
 JobAdder** to verify your agency. This launcher uses a new `pilot-v2`
 workspace, with its own passphrase and extraction checkpoints.
-Pick up to 20 candidates by JobAdder ID, then download the manifest and all
-object parts. The pilot follows candidate CVs, notes and note attachments.
+Pick up to 20 candidates by JobAdder ID or candidate page link, then download
+the manifest and all object parts. The pilot follows candidate CVs, notes and note attachments.
 Use a fresh extraction after this update. Older saved checkpoints and exports
 can contain incomplete file copies and should be kept as evidence only.
 The Windows package exports files from JobAdder. The HyPlug staging importer
