@@ -1,15 +1,17 @@
 # HyPlug Migration: JobAdder extraction
 
 > **About this repository:** it holds the packaged Windows x64 build only.
-> The Go source it was built from (module
-> `github.com/khoryik96-creator/hiringplug/jobadder-migrator`) is **not**
-> included, so the *Develop and verify* commands further down must be run from
-> that source repository, not from here.
+> The source is `tools/jobadder-migrator` in the HyPlug repository, branch
+> `claude/intelligent-cori-ct1tqe` (commit `2ccc8e9`), so the *Develop and
+> verify* commands further down must be run there, not from here. It is built
+> with `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath
+> -buildvcs=false -ldflags='-s -w'` on Go 1.27.3, which reproduces this exact
+> file.
 >
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `8e760f0d2b0cfdc7075a038d964b43ad963b607a02cb00bd565c28b317eabf1f` (also in `SHA256SUMS`) |
+> | SHA-256 | `0fb73ea17baca686ae8dd70330132c9f9ff23cc3c5e10d99a632e59d57d04219` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com` and JobAdder's object-storage redirects; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
@@ -31,7 +33,7 @@ HyPlug or changed in JobAdder by this tool.**
 2. Double-click **Demo.bat** to try synthetic sample data without credentials.
    Close its console before opening the real tool on the same port.
 3. Double-click **Start.bat** for your real account. Keep the console open.
-4. Choose a private workspace passphrase of at least 16 characters. Keep it in
+4. Choose a private workspace passphrase of at least 8 characters. Keep it in
    your password manager; there is no recovery if it is lost.
 5. Connect JobAdder as described below, then click **Start new inventory** for counts or **Start full API extraction**.
 6. Use **Pause** and **Resume extraction / retry gaps** to continue saved work.
