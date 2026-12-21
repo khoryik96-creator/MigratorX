@@ -54,7 +54,7 @@ func run() error {
 		return fmt.Errorf("workspace could not be opened; choose a writable private folder")
 	}
 	defer store.Close()
-	a := &App{store: store, origin: "http://localhost:" + strconv.Itoa(*port), session: randomID(), clientHTTP: secureHTTP(), pace: 500 * time.Millisecond, demo: *demo, pilotMode: *pilotMode}
+	a := &App{store: store, origin: "http://localhost:" + strconv.Itoa(*port), session: randomID(), clientHTTP: secureHTTP(), hyplugHTTP: hyplugHTTP(), pace: 500 * time.Millisecond, demo: *demo, pilotMode: *pilotMode}
 	if *demo {
 		if err = store.Unlock("demo workspace synthetic only"); err != nil {
 			return err
@@ -94,6 +94,9 @@ func run() error {
 		a.closing = true
 		if a.cancel != nil {
 			a.cancel()
+		}
+		if a.sendCancel != nil {
+			a.sendCancel()
 		}
 		a.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

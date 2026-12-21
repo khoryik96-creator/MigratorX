@@ -10,8 +10,8 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `c1bec3d532426b092de474053245e4b744070e0b5dd17c0ea7de12a7ffa19bfb` (also in `SHA256SUMS`) |
-> | Network | Talks only to `api.jobadder.com`, `id.jobadder.com` and JobAdder's object-storage redirects; the UI listens on `127.0.0.1` only |
+> | SHA-256 | `f9cc64e575c5830b80a919ae638b992c509a6762f89676ba68f30d7ad4f70bc9` (also in `SHA256SUMS`) |
+> | Network | Talks only to `api.jobadder.com`, `id.jobadder.com`, JobAdder's object-storage redirects and, if you use **Send to HyPlug**, the HyPlug address you enter; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
 > launchers in the same folder; the launchers look for the executable next to
@@ -22,8 +22,27 @@ A separate Go application with a local browser interface. It extracts available
 JobAdder records, related data and native files into an encrypted local workspace.
 It also preserves provider exports and indexes supported logical formats.
 **All 30 scope areas are tracked; complete account coverage still requires source
-reconciliation and provider exports for API gaps. Nothing is imported into
-HyPlug or changed in JobAdder by this tool.**
+reconciliation and provider exports for API gaps. Nothing is changed in
+JobAdder by this tool; **Send to HyPlug** uploads the export to your HyPlug,
+which imports it by itself.**
+
+## Send to HyPlug
+
+1. In HyPlug, open **Settings › JobAdder import** and choose **Make a code**.
+   Copy the code (it is shown once and works for 30 days).
+2. In this tool, under **Send to HyPlug**, enter your HyPlug address (https)
+   and the code, choose **Save**, then **Send to HyPlug**. Pause the extraction
+   first; it may resume once the upload has started.
+3. HyPlug imports what arrives by itself. Watch the progress here or in
+   HyPlug's **Runs** list; sorting contacts and making records live are done
+   there.
+
+Only what HyPlug does not have yet is sent: every part of the export carries a
+fingerprint, and parts HyPlug already holds are skipped. After a later
+extraction, send again and only the new or grown parts go. A cut-off upload
+continues from where it stopped. The code is kept encrypted in the workspace
+and can do nothing in HyPlug except send the export; revoke it there at any
+time.
 
 ## Windows: run the packaged tool
 
@@ -69,8 +88,8 @@ the manifest and all object parts. The pilot follows candidate CVs, notes and
 note attachments.
 Use a fresh extraction after this update. Older saved checkpoints and exports
 can contain incomplete file copies and should be kept as evidence only.
-The Windows package exports files from JobAdder. The HyPlug staging importer
-and any production database updates are separate.
+The Windows package exports files from JobAdder. Use **Send to HyPlug** to
+hand them to HyPlug's importer.
 
 ## Connect your JobAdder account
 
@@ -229,7 +248,7 @@ The source is in `source/` (Go 1.27.3). From that folder:
 
 ```sh
 go vet ./...
-node --check web/app.js && node --check web/extraction.js
+node --check web/app.js && node --check web/extraction.js && node --check web/send.js
 go test -race ./...
 ```
 
@@ -260,8 +279,8 @@ mobile layout. It does not test real JobAdder consent or promise that every
 account exposes every endpoint. CI (`.github/workflows/ci.yml`) runs all of the
 above on Linux and the tests on Windows.
 
-The full migration plan, including the HyPlug import that is still to be
-built, is in `docs/jobadder-migration.md` in the HyPlug repository.
+The full migration plan, including HyPlug's import, is in
+`docs/jobadder-migration.md` in the HyPlug repository.
 
 ## Coverage and interrupted downloads
 

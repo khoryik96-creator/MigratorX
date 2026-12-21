@@ -38,6 +38,7 @@ jobs:
       - run: go vet ./...
       - run: node --check web/app.js
       - run: node --check web/extraction.js
+      - run: node --check web/send.js
       - name: Windows tests
         if: runner.os == 'Windows'
         run: go test ./...

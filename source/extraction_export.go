@@ -22,6 +22,11 @@ type ObjectPart struct {
 	Last  int64 `json:"last"`
 	Files int64 `json:"files"`
 	Bytes int64 `json:"bytes"`
+	// Digest is the SHA-256 of the part's objects list, one line per object
+	// ("ordinal id sha256 bytes\n"): what HyPlug knows a part by, so Send to
+	// HyPlug sends only the parts it does not hold. The parts before the
+	// last never change; the last one grows (another digest) as more is saved.
+	Digest string `json:"digest"`
 }
 type DownloadTicket struct {
 	Snapshot string
@@ -51,31 +56,39 @@ func (s *Store) exportObjects(first, last int64) ([]exportObject, error) {
 	return out, rows.Err()
 }
 func (s *Store) exportParts() ([]ObjectPart, error) {
-	rows, err := s.db.Query(`SELECT rowid,size FROM blobs ORDER BY rowid`)
+	rows, err := s.db.Query(`SELECT rowid,id,sha,size FROM blobs ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	parts := []ObjectPart{}
 	p := ObjectPart{}
+	digest := sha256.New()
+	end := func() {
+		p.Digest = hex.EncodeToString(digest.Sum(nil))
+		parts = append(parts, p)
+		p = ObjectPart{}
+		digest.Reset()
+	}
 	for rows.Next() {
-		var id, size int64
-		if err := rows.Scan(&id, &size); err != nil {
+		var ordinal, size int64
+		var id, sha string
+		if err := rows.Scan(&ordinal, &id, &sha, &size); err != nil {
 			return nil, err
 		}
 		if p.Files > 0 && (p.Bytes+size > exportPartBytes || p.Files >= 1000) {
-			parts = append(parts, p)
-			p = ObjectPart{}
+			end()
 		}
 		if p.First == 0 {
-			p.First = id
+			p.First = ordinal
 		}
-		p.Last = id
+		p.Last = ordinal
 		p.Files++
 		p.Bytes += size
+		fmt.Fprintf(digest, "%d %s %s %d\n", ordinal, id, sha, size)
 	}
 	if p.Files > 0 {
-		parts = append(parts, p)
+		end()
 	}
 	return parts, rows.Err()
 }

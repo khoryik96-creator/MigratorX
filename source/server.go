@@ -40,6 +40,9 @@ type App struct {
 	oauthState              string
 	oauthUntil              time.Time
 	pending                 Connection
+	send                    SendState          // Send to HyPlug
+	sendCancel              context.CancelFunc // stops a send
+	hyplugHTTP              *http.Client
 }
 
 func randomID() string {
@@ -69,6 +72,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/download-ticket", a.downloadTicket)
 	mux.HandleFunc("POST /api/verify-saved-zip", a.verifySavedZIP)
 	mux.HandleFunc("GET /download/{ticket}", a.downloadExtraction)
+	mux.HandleFunc("GET /api/send", a.sendStatus)
+	mux.HandleFunc("POST /api/send/settings", a.sendSettings)
+	mux.HandleFunc("POST /api/send/start", a.sendStart)
+	mux.HandleFunc("POST /api/send/stop", a.sendStop)
 	mux.HandleFunc("GET /api/status", a.status)
 	mux.HandleFunc("POST /api/unlock", a.unlock)
 	mux.HandleFunc("POST /api/connect", a.connect)
@@ -89,6 +96,9 @@ func (a *App) Handler() http.Handler {
 			kind = "text/javascript; charset=utf-8"
 		case "/extraction.js":
 			name = "web/extraction.js"
+			kind = "text/javascript; charset=utf-8"
+		case "/send.js":
+			name = "web/send.js"
 			kind = "text/javascript; charset=utf-8"
 		case "/app.css":
 			name = "web/app.css"
@@ -162,7 +172,7 @@ func input(w http.ResponseWriter, r *http.Request, target any) bool {
 func (a *App) statusData() (map[string]any, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	data := map[string]any{"demo": a.demo, "pilotMode": a.pilotMode, "verifiedAgency": sourceAccountKey(a.connection) != "", "unlocked": a.unlocked, "connected": a.connection.Fingerprint != "", "running": a.running, "connecting": a.connecting, "transferring": a.transferring, "current": a.current, "mode": a.mode, "message": a.message, "resources": len(Catalog()), "account": a.connection.Account, "connectionError": a.connectionError, "callback": a.origin + "/oauth/callback"}
+	data := map[string]any{"demo": a.demo, "pilotMode": a.pilotMode, "verifiedAgency": sourceAccountKey(a.connection) != "", "unlocked": a.unlocked, "connected": a.connection.Fingerprint != "", "running": a.running, "connecting": a.connecting, "transferring": a.transferring, "sending": a.send.Sending, "current": a.current, "mode": a.mode, "message": a.message, "resources": len(Catalog()), "account": a.connection.Account, "connectionError": a.connectionError, "callback": a.origin + "/oauth/callback"}
 	if a.unlocked {
 		report, err := a.store.Report()
 		if err != nil {
