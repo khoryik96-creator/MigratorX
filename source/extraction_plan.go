@@ -113,7 +113,27 @@ func makeTask(id int64, r ExtractRoute, bindings map[string]string) (ExtractTask
 	if q.Encode() != "" {
 		path += "?" + q.Encode()
 	}
-	return ExtractTask{Export: id, Route: r.Path, Path: path, Bindings: scoped, Chain: taskKey(path)}, nil
+	return ExtractTask{Export: id, Route: r.Path, Path: path, Bindings: scoped, Chain: taskKey(path), Rank: routeRank(r)}, nil
+}
+
+// The order of work: whole lists first (they hold nearly everything), then a
+// sample that checks what need not be asked again, then what is left of each
+// record, and files last.
+const (
+	rankLists = iota
+	rankSample
+	rankRecords
+	rankFiles
+)
+
+func routeRank(r ExtractRoute) int {
+	switch {
+	case r.Binary:
+		return rankFiles
+	case len(r.Params) == 0:
+		return rankLists
+	}
+	return rankRecords
 }
 
 func seedTasks(id int64, routes []ExtractRoute) []ExtractTask {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,12 +34,22 @@ type Client struct {
 	Save      func(Connection) error
 	Wait      func(context.Context, time.Duration) error
 	Pace      time.Duration
+	Pacer     *pacer     // several workers at once (nil: one, at Pace)
+	mu        sync.Mutex // guards Config while workers refresh the token
 	LoadRetry func() (time.Time, error)
 	SaveRetry func(time.Time) error
 }
 
 func secureHTTP() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("redirect refused") }}
+}
+
+// patientHTTP waits longer: a page of 100 whole records can take JobAdder
+// over half a minute.
+func patientHTTP(base *http.Client) *http.Client {
+	h := *base
+	h.Timeout = 3 * time.Minute
+	return &h
 }
 func wait(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
@@ -108,8 +119,21 @@ func tokenExchange(ctx context.Context, h *http.Client, endpoint string, form ur
 	}
 	return Connection{API: strings.TrimSuffix(payload.API, "/"), AccessToken: payload.AccessToken, RefreshToken: payload.RefreshToken, AccountID: account, Instance: instance}, nil
 }
-func (c *Client) refresh(ctx context.Context) error {
+func (c *Client) auth() Connection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Config
+}
+
+// refresh gets a new access token, unless another worker already replaced
+// the one that was refused.
+func (c *Client) refresh(ctx context.Context, refused string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	old := c.Config
+	if old.AccessToken != refused {
+		return nil
+	}
 	if old.RefreshToken == "" || old.ClientID == "" || old.ClientSecret == "" {
 		return errors.New("connection expired; reconnect JobAdder")
 	}
@@ -156,7 +180,7 @@ func readLimited(r io.Reader, max int64) ([]byte, error) {
 
 // get never follows API-supplied links and never accepts caller-supplied methods.
 func (c *Client) open(ctx context.Context, path string, native bool) (*http.Response, int, error) {
-	if c.LoadRetry != nil {
+	if c.LoadRetry != nil && c.Pacer == nil {
 		until, err := c.LoadRetry()
 		if err != nil {
 			return nil, 0, errors.New("retry checkpoint could not be read")
@@ -166,17 +190,23 @@ func (c *Client) open(ctx context.Context, path string, native bool) (*http.Resp
 		}
 	}
 	refreshed := false
+	throttles := 0
 	for attempt := 0; attempt < 4; attempt++ {
-		if c.Pace > 0 {
+		if c.Pacer != nil {
+			if err := c.Pacer.take(ctx, c.Wait); err != nil {
+				return nil, 0, err
+			}
+		} else if c.Pace > 0 {
 			if err := c.Wait(ctx, c.Pace); err != nil {
 				return nil, 0, err
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.Config.API, "/")+path, nil)
+		auth := c.auth()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(auth.API, "/")+path, nil)
 		if err != nil {
 			return nil, 0, errors.New("invalid API request")
 		}
-		req.Header.Set("Authorization", "Bearer "+c.Config.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
 		if !native {
 			req.Header.Set("Accept", "application/json")
 		}
@@ -195,13 +225,23 @@ func (c *Client) open(ctx context.Context, path string, native bool) (*http.Resp
 				}
 				continue
 			}
+			if c.Pacer != nil {
+				again, stop := c.Pacer.unserved()
+				if stop != nil {
+					return nil, 0, stop
+				}
+				if again {
+					attempt = -1
+					continue
+				}
+			}
 			return nil, 0, errors.New("JobAdder could not be reached")
 		}
 		status := res.StatusCode
 		if status == 401 && !refreshed {
 			_ = res.Body.Close()
 			refreshed = true
-			if err = c.refresh(ctx); err != nil {
+			if err = c.refresh(ctx, auth.AccessToken); err != nil {
 				return nil, 401, err
 			}
 			attempt--
@@ -210,6 +250,36 @@ func (c *Client) open(ctx context.Context, path string, native bool) (*http.Resp
 		if status == 429 || status >= 500 {
 			delay := retryDelay(res.Header.Get("Retry-After"), attempt)
 			_ = res.Body.Close()
+			if c.Pacer != nil {
+				if status == 429 && throttles < 20 {
+					throttles++
+					c.Pacer.throttled(time.Now().Add(delay))
+					if c.SaveRetry != nil {
+						if err := c.SaveRetry(time.Now().Add(delay)); err != nil {
+							return nil, status, errors.New("retry checkpoint could not be saved")
+						}
+					}
+					attempt--
+					continue
+				}
+				if status >= 500 && delay <= maxInlineRetry {
+					if attempt < 3 {
+						if err := c.Wait(ctx, delay); err != nil {
+							return nil, status, err
+						}
+						continue
+					}
+					again, stop := c.Pacer.unserved()
+					if stop != nil {
+						return nil, status, stop
+					}
+					if !again {
+						return nil, status, errors.New("JobAdder could not serve this; retry gaps later")
+					}
+					attempt = -1
+					continue
+				}
+			}
 			until := time.Now().Add(delay)
 			if c.SaveRetry != nil {
 				if err := c.SaveRetry(until); err != nil {
@@ -227,13 +297,30 @@ func (c *Client) open(ctx context.Context, path string, native bool) (*http.Resp
 			}
 			return nil, status, errors.New("JobAdder is rate-limited or temporarily unavailable; resume later")
 		}
+		if c.Pacer != nil {
+			c.Pacer.served()
+		}
 		if status != 200 {
+			reason := ""
+			if status == 400 || status == 422 { // what JobAdder dislikes about the request itself
+				reason = refusal(res.Body)
+			}
 			_ = res.Body.Close()
-			return nil, status, errors.New("resource unavailable")
+			return nil, status, errors.New("resource unavailable" + reason)
 		}
 		return res, status, nil
 	}
 	return nil, 0, errors.New("request could not complete")
+}
+
+// refusal is JobAdder's own words for refusing a request, kept short.
+func refusal(body io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(body, 300))
+	text := strings.Join(strings.Fields(strings.ToValidUTF8(string(raw), "")), " ")
+	if err != nil || text == "" {
+		return ""
+	}
+	return ": " + text
 }
 
 func (c *Client) get(ctx context.Context, path string) ([]byte, int, error) {

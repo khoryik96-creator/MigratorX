@@ -163,14 +163,14 @@ func TestRefreshedCredentialsStayBoundToSource(t *testing.T) {
 	} {
 		saved := false
 		c := &Client{Config: Connection{API: "https://api.jobadder.com/v2", AccessToken: "old", RefreshToken: "refresh", ClientID: "id", ClientSecret: "secret", AccountID: "101", Instance: "region", UserID: "7"}, HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) { return response(200, body), nil })}, Save: func(Connection) error { saved = true; return nil }}
-		if err := c.refresh(context.Background()); err == nil || saved || c.Config.AccessToken != "old" {
+		if err := c.refresh(context.Background(), c.Config.AccessToken); err == nil || saved || c.Config.AccessToken != "old" {
 			t.Fatal("refresh switched source identity")
 		}
 	}
 	c := &Client{Config: Connection{API: "https://api.jobadder.com/v2", RefreshToken: "refresh", ClientID: "id", ClientSecret: "secret", AccountID: "101", Instance: "region", UserID: "7"}, HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 		return response(200, `{"access_token":"next","token_type":"Bearer","api":"https://api.jobadder.com/v2"}`), nil
 	})}}
-	if err := c.refresh(context.Background()); err != nil || c.Config.AccountID != "101" || c.Config.Instance != "region" || c.Config.UserID != "7" {
+	if err := c.refresh(context.Background(), c.Config.AccessToken); err != nil || c.Config.AccountID != "101" || c.Config.Instance != "region" || c.Config.UserID != "7" {
 		t.Fatal("refresh lost verified identity metadata", err)
 	}
 }

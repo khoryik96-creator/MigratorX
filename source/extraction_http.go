@@ -107,6 +107,8 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 	a.mode = "extraction"
 	a.message = ""
 	c := a.client(a.connection)
+	c.HTTP = patientHTTP(c.HTTP)
+	c.Pacer = newPacer(a.extractPace, a.extractPace*2/5, until)
 	a.work.Add(1)
 	go func() {
 		defer a.work.Done()
@@ -193,17 +195,26 @@ func (r *uploadReader) Read(p []byte) (int, error) {
 
 func (a *App) extractionReport(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	unlocked := a.unlocked
+	unlocked, running := a.unlocked, a.running
 	a.mu.Unlock()
 	if !unlocked {
 		failure(w, "Unlock the workspace")
 		return
 	}
-	report, err := a.store.extractionReport()
+	a.reportMu.Lock()
+	defer a.reportMu.Unlock()
+	// A big account takes seconds to count: a run is not counted all the time.
+	if running && time.Since(a.reportAt) < 10*a.reportCost {
+		reply(w, 200, a.shownReport)
+		return
+	}
+	began := time.Now()
+	report, err := a.store.reader().extractionReport()
 	if err != nil {
 		workspaceFailure(w)
 		return
 	}
+	a.shownReport, a.reportAt, a.reportCost = report, time.Now(), time.Since(began)
 	reply(w, 200, report)
 }
 

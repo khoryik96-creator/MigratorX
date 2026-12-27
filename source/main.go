@@ -54,7 +54,7 @@ func run() error {
 		return fmt.Errorf("workspace could not be opened; choose a writable private folder")
 	}
 	defer store.Close()
-	a := &App{store: store, origin: "http://localhost:" + strconv.Itoa(*port), session: randomID(), clientHTTP: secureHTTP(), hyplugHTTP: hyplugHTTP(), pace: 500 * time.Millisecond, demo: *demo, pilotMode: *pilotMode}
+	a := &App{store: store, origin: "http://localhost:" + strconv.Itoa(*port), session: randomID(), clientHTTP: secureHTTP(), hyplugHTTP: hyplugHTTP(), pace: 500 * time.Millisecond, extractPace: 200 * time.Millisecond, demo: *demo, pilotMode: *pilotMode}
 	if *demo {
 		if err = store.Unlock("demo workspace synthetic only"); err != nil {
 			return err
@@ -62,7 +62,7 @@ func run() error {
 		a.unlocked = true
 		a.connection = Connection{API: "https://api.jobadder.com/v2", AccessToken: "synthetic", Account: "Sample agency — DEMO", AccountID: "1", Instance: "demo", Fingerprint: sourceHash("synthetic-account")}
 		a.clientHTTP = &http.Client{Transport: demoTransport{}}
-		a.pace = 25 * time.Millisecond
+		a.pace, a.extractPace = 25*time.Millisecond, 50*time.Millisecond
 	}
 	launch := filepath.Join(*dir, "HyPlug Migration.url")
 	if err = os.WriteFile(launch, []byte("[InternetShortcut]\nURL="+a.origin+"/#"+a.session+"\n"), 0600); err != nil {

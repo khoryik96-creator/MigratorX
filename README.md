@@ -10,7 +10,7 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `fb2ae5d0d9d318f7742dd03f3f9853935748ee7ea0acd6430a27b1b237b278a1` (also in `SHA256SUMS`) |
+> | SHA-256 | `0086c39773efaf95240e12d3ca21d502974f611b9fb75b3f75d5474312586e95` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com`, JobAdder's object-storage redirects and, if you use **Send to HyPlug**, the HyPlug address you enter; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
@@ -61,6 +61,25 @@ CVs and other files, and everything else. Everything is ticked at first.
   untick are set aside, not lost.
 - After each round, **Send to HyPlug** sends only what is new. In HyPlug, wait
   with **Make live** until everything you want has been sent.
+
+## How long it takes
+
+JobAdder's lists already hold whole records, so the tool reads the lists
+first, several pages at a time, and does not ask for every record again just
+because it can. It never assumes this: for candidates, contacts, companies,
+applications and notes (and their skills, photos and the like) it asks for
+about 300 records of each kind, chosen at random plus the largest ones, and
+compares them with the lists. If they bring nothing new, the rest are not asked
+for again and are shown as such. If even one brings something new, all of them
+are fetched. Videos, photos, payroll details and approval workflows are skipped
+only when none of the 300 has one, so a very rare one could be missed; **API
+route coverage** and `manifest.json` (`report.checks`) say what was skipped and
+how many were checked. CVs and other files are never skipped.
+
+Up to six requests run side by side, evenly spaced. When JobAdder answers "too
+many requests" the tool waits as long as it says, continues at half the speed
+and stays below the speed that was refused. Short outages are waited out for up
+to half an hour. Order: lists, then the rest of each record, then files.
 
 Resume does not look for records added or changed in JobAdder since a list was
 saved.

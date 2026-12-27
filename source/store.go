@@ -22,6 +22,7 @@ type Store struct {
 	lock     *flock.Flock
 	db       *sql.DB
 	exportDB *sql.DB
+	readDB   *sql.DB // counts for the page, beside the workers' writes
 	key      []byte
 	dir      string
 }
@@ -99,11 +100,30 @@ func OpenStore(dir string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	readDB, err := sql.Open("sqlite", file)
+	if err == nil {
+		readDB.SetMaxOpenConns(1)
+		_, err = readDB.Exec(`PRAGMA query_only=ON; PRAGMA busy_timeout=5000;`)
+	}
+	if err != nil {
+		if readDB != nil {
+			_ = readDB.Close()
+		}
+		_ = exportDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
 	success = true
-	return &Store{db: db, exportDB: exportDB, lock: lock, dir: dir}, nil
+	return &Store{db: db, exportDB: exportDB, readDB: readDB, lock: lock, dir: dir}, nil
+}
+
+// reader is the same workspace read over its own connection, so counting a
+// few million rows does not hold up an extraction.
+func (s *Store) reader() *Store {
+	return &Store{db: s.readDB, exportDB: s.exportDB, readDB: s.readDB, key: s.key, dir: s.dir}
 }
 func (s *Store) Close() error {
-	exportErr := s.exportDB.Close()
+	exportErr := errors.Join(s.exportDB.Close(), s.readDB.Close())
 	err := s.db.Close()
 	_ = s.lock.Unlock()
 	return errors.Join(exportErr, err)

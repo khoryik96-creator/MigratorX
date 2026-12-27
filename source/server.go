@@ -33,10 +33,15 @@ type App struct {
 	connection              Connection
 	clientHTTP              *http.Client
 	pace                    time.Duration
+	extractPace             time.Duration // between two requests of an extraction, to begin with
 	cancel                  context.CancelFunc
 	current, message        string
 	connectionError         string
 	mode                    string
+	reportMu                sync.Mutex
+	shownReport             ExtractionReport // the last one shown, while a run goes on
+	reportAt                time.Time
+	reportCost              time.Duration
 	oauthState              string
 	oauthUntil              time.Time
 	pending                 Connection

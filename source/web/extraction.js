@@ -21,6 +21,20 @@ for (const box of kindBoxes) box.addEventListener('change', () => {
         if (!box.checked && kindNeeds[other.value]?.includes(box.value)) other.checked = false;
     }
 });
+// How fast it goes, from what the page saw saved over the last ten minutes.
+let pace = [];
+function timeLeft(summary) {
+    if (!state.running || state.mode !== 'extraction') { pace = []; return ''; }
+    const now = Date.now();
+    if (pace.at(-1)?.done !== summary.collected) pace.push({at:now, done:summary.collected || 0});
+    pace = pace.filter(p => now - p.at < 600000);
+    if (!pace.length) return ''; // nothing new for ten minutes: waiting for JobAdder
+    const first = pace[0], minutes = (now - first.at) / 60000, done = (summary.collected || 0) - first.done;
+    if (minutes < 1 || done < 20) return '';
+    const perMinute = done / minutes, left = (summary.pending || 0) / perMinute;
+    const time = left < 90 ? `${Math.max(1, Math.round(left))} minutes` : `${Math.round(left / 60)} hours`;
+    return `About ${Math.round(perMinute).toLocaleString()} requests a minute; what is known now takes roughly ${time} more. `;
+}
 function renderExtraction() {
     const summary = extraction.summary || {};
     const blocked = !healthy || !extractionHealthy || state.running || state.connecting || state.transferring || busy || uploadBusy || coolingDown();
@@ -53,7 +67,7 @@ function renderExtraction() {
     $('extraction-status').textContent = (pilot ? 'Pilot · ' : '') + (readable(summary.status === 'running' && !state.running ? 'paused' : summary.status) || 'Not started');
     const metrics = [['Source IDs indexed', summary.records], ['Native files saved', summary.files], ['Requests saved', summary.collected], ['Known pending', summary.pending], ['Unresolved requests', summary.gaps]];
     $('extraction-metrics').replaceChildren(...metrics.map(([label, value]) => {const card = node('div', ''); card.append(node('strong', (value || 0).toLocaleString()), node('span', label));return card;}));
-    $('extraction-current').textContent = (state.mode === 'extraction' ? (state.running ? `${state.current}… ` : `${state.message || ''} `) : '') + (summary.id ? `${formatBytes(summary.bytes || 0)} saved · ${summary.tasks?.toLocaleString() || 0} known requests · completeness unverified${extraction.unlinkedObjects ? ` · ${extraction.unlinkedObjects} unlinked objects need review` : ''}` : 'Extract full source records, notes, linked data and retained native files.');
+    $('extraction-current').textContent = (state.mode === 'extraction' ? (state.running ? `${state.current}… ` : `${state.message || ''} `) : '') + timeLeft(summary) + (summary.id ? `${formatBytes(summary.bytes || 0)} saved · ${summary.tasks?.toLocaleString() || 0} known requests${summary.covered ? ` · ${summary.covered.toLocaleString()} not asked again, the lists had them` : ''} · completeness unverified${extraction.unlinkedObjects ? ` · ${extraction.unlinkedObjects} unlinked objects need review` : ''}` : 'Extract full source records, notes, linked data and retained native files.');
     $('scope-summary').textContent = '· completeness unverified';
     $('scope-results').replaceChildren(...(extraction.scope || []).map(area => {const tr = document.createElement('tr');tr.title = area.required;tr.append(node('td', area.area), node('td', area.collected.toLocaleString()), node('td', area.gaps.toLocaleString()), node('td', readable(area.status)));return tr;}));
     $('route-results').replaceChildren(...(extraction.routes || []).map(route => {const tr = document.createElement('tr');tr.append(node('td', route.path), node('td', `${route.collected} / ${route.requests}`), node('td', String(route.gaps)), node('td', route.equivalent ? `Bulk source: ${route.equivalent}` : route.policy));return tr;}));

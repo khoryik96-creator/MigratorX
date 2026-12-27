@@ -28,7 +28,7 @@ func (s *Store) saveFetch(t ExtractTask, b Blob, native bool, metadata any) erro
 
 // Checkpoint the page and all work it discovers in one transaction. The encrypted
 // original was saved before this transaction; a crash cannot lose its bytes.
-func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, next *ExtractTask, rows int64, offset int64) error {
+func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, pages []ExtractTask, rows int64, offset int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -46,9 +46,6 @@ func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, next *Extract
 		if _, err = tx.Exec(`INSERT OR IGNORE INTO extract_pages(extraction_id,chain,digest,offset) VALUES(?,?,?,?)`, t.Export, t.Chain, t.PageDigest, offset); err != nil {
 			return err
 		}
-	}
-	if next != nil {
-		index.Tasks = append(index.Tasks, *next)
 	}
 	record, err := tx.Prepare(`INSERT OR IGNORE INTO extract_records(extraction_id,entity,source_id,blob_id,pointer) VALUES(?,?,?,?,?)`)
 	if err != nil {
@@ -70,16 +67,35 @@ func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, next *Extract
 			return err
 		}
 	}
-	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status) VALUES(?,?,?,?,?,?,?)`)
+	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank) VALUES(?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer queue.Close()
-	for _, v := range index.Tasks {
+	add := func(v ExtractTask) (int64, error) {
 		bindings, _ := json.Marshal(v.Bindings)
-		if _, err = queue.Exec(t.Export, taskKey(v.Path), v.Route, v.Path, bindings, v.Chain, queuedStatus(v)); err != nil {
+		done, err := queue.Exec(t.Export, taskKey(v.Path), v.Route, v.Path, bindings, v.Chain, queuedStatus(v), v.Rank)
+		if err != nil {
+			return 0, err
+		}
+		return done.RowsAffected()
+	}
+	for _, v := range index.Tasks {
+		if _, err = add(v); err != nil {
 			return err
 		}
+	}
+	for i, v := range pages {
+		added, err := add(v)
+		if err != nil {
+			return err
+		}
+		if i == 0 && added == 0 {
+			break // an earlier page queued it, and the rest with it
+		}
+	}
+	if err = saveListed(tx, t, b, index.Listed); err != nil {
+		return err
 	}
 	if _, err = tx.Exec(`UPDATE extract_tasks SET status='collected',http=200,blob_id=?,rows=?,message='' WHERE id=?`, b.ID, rows, t.ID); err != nil {
 		return err
@@ -126,7 +142,14 @@ func jsonDepth(v any, depth int) int {
 	return maximum
 }
 
-func nextPage(t ExtractTask, r ExtractRoute, v any) (*ExtractTask, int64, int64, error) {
+func known(total *int64) int64 {
+	if total == nil {
+		return 0
+	}
+	return *total
+}
+
+func nextPage(t ExtractTask, r ExtractRoute, v any) ([]ExtractTask, int64, int64, error) {
 	if !r.Collection {
 		return nil, 1, 0, nil
 	}
@@ -161,6 +184,7 @@ func nextPage(t ExtractTask, r ExtractRoute, v any) (*ExtractTask, int64, int64,
 		if links, ok := envelope["links"].(map[string]any); ok {
 			hasNext = scalarID(links["next"]) != ""
 		}
+	case nil: // an empty list, written as null
 	default:
 		return nil, 0, 0, errors.New("invalid collection response")
 	}
@@ -169,13 +193,14 @@ func nextPage(t ExtractTask, r ExtractRoute, v any) (*ExtractTask, int64, int64,
 	offset, _ := strconv.ParseInt(q.Get(r.Offset), 10, 64)
 	count := int64(len(items))
 	if r.Offset == "" {
-		if hasNext || (total != nil && *total > count) {
+		if (total == nil && hasNext) || known(total) > count {
 			return nil, count, offset, errors.New("unpaged response is incomplete; source adapter needs review")
 		}
 		return nil, count, offset, nil
 	}
 	if count == 0 {
-		if hasNext || (total != nil && offset < *total) {
+		// JobAdder links a next page even from an empty list: the total decides.
+		if (total == nil && hasNext) || (total != nil && offset < *total) {
 			return nil, 0, offset, errors.New("empty page before reported collection end")
 		}
 		return nil, 0, offset, nil
@@ -183,94 +208,28 @@ func nextPage(t ExtractTask, r ExtractRoute, v any) (*ExtractTask, int64, int64,
 	if total != nil && offset+count > *total {
 		return nil, count, offset, errors.New("collection changed while paging; reconcile and repeat extraction")
 	}
-	more := hasNext || (total != nil && offset+count < *total) || (total == nil && count >= int64(r.PageSize))
+	more := offset+count < known(total) || (total == nil && (hasNext || count >= int64(r.PageSize)))
 	if !more {
 		return nil, count, offset, nil
 	}
-	q.Set(r.Offset, strconv.FormatInt(offset+count, 10))
-	u.RawQuery = q.Encode()
-	next := t
-	next.ID = 0
-	next.Path = u.String()
-	return &next, count, offset, nil
-}
-
-func extract(ctx context.Context, s *Store, c *Client, id int64, routes []ExtractRoute, progress func(string)) error {
-	pilot, err := s.pilotSelection(id)
-	if err != nil {
-		return err
+	// With the total known every page can be queued now, and read side by side.
+	var pages []ExtractTask
+	for at := offset + count; len(pages) == 0 || (total != nil && at < *total); at += count {
+		q.Set(r.Offset, strconv.FormatInt(at, 10))
+		u.RawQuery = q.Encode()
+		next := t
+		next.ID = 0
+		next.Path = u.String()
+		next.Rank = routeRank(r)
+		pages = append(pages, next)
 	}
-	var seeds []ExtractTask
-	if len(pilot) > 0 {
-		routes, seeds = restrictPilot(id, pilot, routes)
-	} else {
-		seeds = seedTasks(id, routes)
-	}
-	kinds, err := s.chosen(id)
-	if err != nil {
-		return err
-	}
-	parked := parkedRoutes(routes, kinds)
-	park(seeds, parked)
-	if err := s.EnqueueTasks(seeds); err != nil {
-		return err
-	}
-	byPath := map[string]ExtractRoute{}
-	for _, r := range routes {
-		byPath[r.Path] = r
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		t, err := s.ClaimTask(id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		r, ok := byPath[t.Route]
-		if !ok {
-			return errors.New("saved route is not in the bundled allowlist")
-		}
-		progress(r.Family)
-		if err = extractTask(ctx, s, c, t, r, routes, parked, len(pilot) > 0); err != nil {
-			status, code := "failed", t.HTTP
-			var cooldown *CooldownError
-			var httpErr *extractHTTPError
-			if errors.As(err, &httpErr) {
-				code = httpErr.Code
-			}
-			if errors.As(err, &cooldown) {
-				status = "waiting"
-			}
-			if code == 403 {
-				status = "denied"
-			}
-			if code == 404 || code == 410 {
-				status = "unavailable"
-			}
-			if e := s.TaskResult(t, status, code, err.Error()); e != nil {
-				return e
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if status == "waiting" || code == 401 {
-				return err
-			}
-		}
-	}
+	return pages, count, offset, nil
 }
 
 func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r ExtractRoute, routes []ExtractRoute, parked map[string]bool, pilot bool) error {
 	res, code, err := c.open(ctx, t.Path, r.Binary)
 	t.HTTP = code
 	if err != nil {
-		if e := s.TaskResult(t, "failed", code, err.Error()); e != nil {
-			return e
-		}
 		return &extractHTTPError{code, err}
 	}
 	defer res.Body.Close()
@@ -300,11 +259,13 @@ func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r Extr
 	if err != nil {
 		return errors.New("original response retained but exceeds JSON indexing bound; use smaller pages or provider export")
 	}
-	v, err := decodePage(raw)
-	if err != nil {
-		return err
+	var v any
+	if len(bytes.TrimSpace(raw)) > 0 { // an empty answer says "none"
+		if v, err = decodePage(raw); err != nil {
+			return err
+		}
 	}
-	next, rows, offset, err := nextPage(t, r, v)
+	pages, rows, offset, err := nextPage(t, r, v)
 	if err != nil {
 		return err
 	}
@@ -323,7 +284,8 @@ func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r Extr
 		}
 	}
 	park(indexed.Tasks, parked)
-	return s.commitPage(t, b, indexed, next, rows, offset)
+	indexed.Listed = listedItems(r, v)
+	return s.commitPage(t, b, indexed, pages, rows, offset)
 }
 
 type extractHTTPError struct {

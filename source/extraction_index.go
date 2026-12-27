@@ -25,6 +25,7 @@ type PageIndex struct {
 	Records []RecordRef
 	Edges   []EdgeRef
 	Tasks   []ExtractTask
+	Listed  []ListedItem // whole records of a list page
 }
 
 func scalarID(v any) string {
@@ -134,6 +135,9 @@ func indexPage(t ExtractTask, r ExtractRoute, value any, routes []ExtractRoute) 
 					}
 					variants := []map[string]string{bindings}
 					for _, param := range route.Params {
+						if param.Name == "videoType" {
+							continue // see indexVideos
+						}
 						if bindings[param.Name] == "" && len(param.Enum) > 0 {
 							var expanded []map[string]string
 							for _, b := range variants {
@@ -175,10 +179,33 @@ func indexPage(t ExtractTask, r ExtractRoute, value any, routes []ExtractRoute) 
 		}
 	}
 	walk(value, "", t.Bindings, nil, "source", 0)
+	if strings.HasSuffix(r.Path, "/videos") {
+		indexVideos(t, r, value, routes, &out)
+	}
 	if r.Path == opportunityNotes {
 		indexOpportunityNotes(t, value, &out)
 	}
 	return out
+}
+
+// indexVideos asks for each kind of video only where the record's own list
+// shows there is any.
+func indexVideos(t ExtractTask, r ExtractRoute, body any, routes []ExtractRoute, out *PageIndex) {
+	if saysNothing(body) {
+		return
+	}
+	for _, route := range routes {
+		if route.Path != r.Path+"/{videoType}" {
+			continue
+		}
+		for _, kind := range route.Params[len(route.Params)-1].Enum {
+			b := cloneBindings(t.Bindings)
+			b["videoType"] = kind
+			if next, err := makeTask(t.Export, route, b); err == nil {
+				out.Tasks = append(out.Tasks, next)
+			}
+		}
+	}
 }
 
 const opportunityNotes = "/opportunities/{opportunityId}/notes"

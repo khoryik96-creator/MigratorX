@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -20,6 +21,7 @@ type RouteCoverage struct {
 	Collected  int64  `json:"collected"`
 	Gaps       int64  `json:"gaps"`
 	Parked     int64  `json:"parked"`
+	Covered    int64  `json:"covered"`
 	Rows       int64  `json:"rows"`
 }
 type ScopeCoverage struct {
@@ -35,6 +37,7 @@ type ExtractionReport struct {
 	Routes           []RouteCoverage   `json:"routes"`
 	Scope            []ScopeCoverage   `json:"scope"`
 	Imports          []SourceImport    `json:"imports"`
+	Checks           []Check           `json:"checks"` // what the lists already had, by sample
 	UnlinkedObjects  int64             `json:"unlinkedObjects"`
 	VerifiedComplete bool              `json:"verifiedComplete"`
 	Limitations      []string          `json:"limitations"`
@@ -148,13 +151,13 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 		return report, errors.New("invalid bundled scope catalogue")
 	}
 	counts := map[string]RouteCoverage{}
-	rows, err := s.db.Query(`SELECT route,COUNT(*),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked')),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(rows),0) FROM extract_tasks WHERE extraction_id=? GROUP BY route`, report.Summary.ID)
+	rows, err := s.db.Query(`SELECT route,COUNT(*),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked','covered')),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(status='covered'),0),COALESCE(SUM(rows),0) FROM extract_tasks WHERE extraction_id=? GROUP BY route`, report.Summary.ID)
 	if err != nil {
 		return report, err
 	}
 	for rows.Next() {
 		var c RouteCoverage
-		if err := rows.Scan(&c.Path, &c.Requests, &c.Collected, &c.Gaps, &c.Parked, &c.Rows); err != nil {
+		if err := rows.Scan(&c.Path, &c.Requests, &c.Collected, &c.Gaps, &c.Parked, &c.Covered, &c.Rows); err != nil {
 			rows.Close()
 			return report, err
 		}
@@ -164,6 +167,13 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 	rows.Close()
 	if err != nil {
 		return report, err
+	}
+	if report.Checks, err = s.checks(report.Summary.ID); err != nil {
+		return report, err
+	}
+	checked := map[string]Check{}
+	for _, c := range report.Checks {
+		checked[c.Route] = c
 	}
 	read, left := map[int]bool{}, map[int]bool{} // areas with records ticked, and not
 	for _, r := range extractionRoutes() {
@@ -176,6 +186,9 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 		}
 		if excluded := routeExcluded(r); excluded != "" {
 			c.Policy = excluded
+		}
+		if k, ok := checked[r.Path]; ok && c.Covered > 0 {
+			c.Policy = fmt.Sprintf("Nothing new in %d checked at random: not asked again for %d", k.Held, c.Covered)
 		}
 		chosen := routeChosen(r, report.Summary.Kinds)
 		for _, index := range scopeAreas(r) {

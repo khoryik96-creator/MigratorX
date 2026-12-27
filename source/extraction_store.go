@@ -17,7 +17,9 @@ func initExtraction(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS extract_pilot(extraction_id INTEGER PRIMARY KEY,candidate_ids BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_kinds(extraction_id INTEGER PRIMARY KEY,kinds BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_tasks(id INTEGER PRIMARY KEY,extraction_id INTEGER NOT NULL,task_key TEXT NOT NULL,route TEXT NOT NULL,path TEXT NOT NULL,bindings BLOB NOT NULL,chain TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',http INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,blob_id TEXT,rows INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',UNIQUE(extraction_id,task_key));
- CREATE INDEX IF NOT EXISTS extract_task_pending ON extract_tasks(extraction_id,status,id);
+ CREATE TABLE IF NOT EXISTS extract_listed(extraction_id INTEGER NOT NULL,entity TEXT NOT NULL,source_id TEXT NOT NULL,blob_id TEXT NOT NULL,item INTEGER NOT NULL,size INTEGER NOT NULL,picture INTEGER NOT NULL,PRIMARY KEY(extraction_id,entity,source_id)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS extract_listed_pages(task_id INTEGER PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS extract_checks(extraction_id INTEGER NOT NULL,route TEXT NOT NULL,result BLOB NOT NULL,PRIMARY KEY(extraction_id,route));
  CREATE TABLE IF NOT EXISTS extract_fetches(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,blob_id TEXT NOT NULL,native INTEGER NOT NULL DEFAULT 0,metadata BLOB NOT NULL,observed TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS extract_fetch_task ON extract_fetches(task_id);
  CREATE INDEX IF NOT EXISTS extract_fetch_blob ON extract_fetches(blob_id);
@@ -30,11 +32,50 @@ func initExtraction(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS source_rows(member_id INTEGER NOT NULL,entity TEXT NOT NULL,source_id TEXT NOT NULL,pointer TEXT NOT NULL,UNIQUE(member_id,entity,source_id,pointer));
  UPDATE source_imports SET status='needs_review',message='Original retained; intake was interrupted. Re-upload or supply a supported logical export.' WHERE status='processing';
  UPDATE source_members SET status='index_interrupted' WHERE status='processing';`)
-	return err
+	if err != nil {
+		return err
+	}
+	return initRanks(db)
+}
+
+// initRanks adds the order of work to a workspace made before it.
+func initRanks(db *sql.DB) error {
+	var ranked bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('extract_tasks') WHERE name='rank')`).Scan(&ranked); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !ranked {
+		if _, err := tx.Exec(`ALTER TABLE extract_tasks ADD COLUMN rank INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		routes := map[int][]string{}
+		for _, r := range extractionRoutes() {
+			routes[routeRank(r)] = append(routes[routeRank(r)], r.Path)
+		}
+		for rank, paths := range routes {
+			if rank == rankLists {
+				continue
+			}
+			list, _ := json.Marshal(paths)
+			if _, err := tx.Exec(`UPDATE extract_tasks SET rank=? WHERE route IN (SELECT value FROM json_each(?))`, rank, string(list)); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS extract_task_pending; CREATE INDEX IF NOT EXISTS extract_task_order ON extract_tasks(extraction_id,status,rank,id); CREATE INDEX IF NOT EXISTS extract_task_route ON extract_tasks(extraction_id,route,status)`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type ExtractTask struct {
 	PageDigest string            `json:"-"`
+	Rank       int               `json:"-"`
 	ID         int64             `json:"id"`
 	Export     int64             `json:"-"`
 	Route      string            `json:"route"`
@@ -61,6 +102,7 @@ type ExtractionSummary struct {
 	Tasks            int64    `json:"tasks"`
 	Pending          int64    `json:"pending"`
 	Parked           int64    `json:"parked"`
+	Covered          int64    `json:"covered"` // not asked again: the lists had it (see checks)
 	Collected        int64    `json:"collected"`
 	Gaps             int64    `json:"gaps"`
 	Records          int64    `json:"records"`
@@ -88,7 +130,7 @@ func (s *Store) BeginExtraction(source string, resume bool) (int64, error) {
 		}
 	}
 	if resume && err == nil {
-		_, err = s.db.Exec(`UPDATE extract_tasks SET status='pending' WHERE extraction_id=? AND status IN ('running','failed','denied','unavailable','waiting');UPDATE extractions SET status='running',finished='' WHERE id=?`, id, id)
+		_, err = s.db.Exec(`UPDATE extract_tasks SET status='pending' WHERE extraction_id=? AND status IN ('running','failed','denied','unavailable','waiting');DELETE FROM extract_checks WHERE extraction_id=? AND json_extract(CAST(result AS TEXT),'$.outcome')='denied';UPDATE extractions SET status='running',finished='' WHERE id=?`, id, id, id)
 		return id, err
 	}
 	r, err := s.db.Exec(`INSERT INTO extractions(source,status,started) VALUES(?,'running',?)`, source, time.Now().UTC().Format(time.RFC3339Nano))
@@ -107,20 +149,23 @@ func (s *Store) EnqueueTasks(tasks []ExtractTask) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status) VALUES(?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank) VALUES(?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range tasks {
 		raw, _ := json.Marshal(t.Bindings)
-		if _, err := stmt.Exec(t.Export, taskKey(t.Path), t.Route, t.Path, raw, t.Chain, queuedStatus(t)); err != nil {
+		if _, err := stmt.Exec(t.Export, taskKey(t.Path), t.Route, t.Path, raw, t.Chain, queuedStatus(t), t.Rank); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
-func (s *Store) ClaimTask(export int64) (ExtractTask, error) {
+func (s *Store) ClaimTask(export int64) (ExtractTask, error) { return s.claim(export, rankFiles) }
+
+// claim takes the next pending request, in the order of work up to a rank.
+func (s *Store) claim(export int64, upTo int) (ExtractTask, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ExtractTask{}, err
@@ -129,7 +174,7 @@ func (s *Store) ClaimTask(export int64) (ExtractTask, error) {
 	var t ExtractTask
 	var bindings []byte
 	t.Export = export
-	err = tx.QueryRow(`SELECT id,route,path,bindings,chain,attempts FROM extract_tasks WHERE extraction_id=? AND status='pending' ORDER BY id LIMIT 1`, export).Scan(&t.ID, &t.Route, &t.Path, &bindings, &t.Chain, &t.Attempts)
+	err = tx.QueryRow(`SELECT id,rank,route,path,bindings,chain,attempts FROM extract_tasks WHERE extraction_id=? AND status='pending' AND rank<=? ORDER BY rank,id LIMIT 1`, export, upTo).Scan(&t.ID, &t.Rank, &t.Route, &t.Path, &bindings, &t.Chain, &t.Attempts)
 	if err != nil {
 		return t, err
 	}
@@ -161,7 +206,7 @@ func (s *Store) ExtractionStatus() (ExtractionSummary, error) {
 	if r.Kinds, err = s.chosen(r.ID); err != nil {
 		return r, err
 	}
-	err = s.db.QueryRow(`SELECT COALESCE(SUM(status<>'parked'),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(status IN ('pending','running')),0),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked')),0) FROM extract_tasks WHERE extraction_id=?`, r.ID).Scan(&r.Tasks, &r.Parked, &r.Pending, &r.Collected, &r.Gaps)
+	err = s.db.QueryRow(`SELECT COALESCE(SUM(status NOT IN ('parked','covered')),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(status='covered'),0),COALESCE(SUM(status IN ('pending','running')),0),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked','covered')),0) FROM extract_tasks WHERE extraction_id=?`, r.ID).Scan(&r.Tasks, &r.Parked, &r.Covered, &r.Pending, &r.Collected, &r.Gaps)
 	if err != nil {
 		return r, err
 	}
