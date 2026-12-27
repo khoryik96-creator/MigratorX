@@ -19,6 +19,7 @@ type RouteCoverage struct {
 	Requests   int64  `json:"requests"`
 	Collected  int64  `json:"collected"`
 	Gaps       int64  `json:"gaps"`
+	Parked     int64  `json:"parked"`
 	Rows       int64  `json:"rows"`
 }
 type ScopeCoverage struct {
@@ -147,13 +148,13 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 		return report, errors.New("invalid bundled scope catalogue")
 	}
 	counts := map[string]RouteCoverage{}
-	rows, err := s.db.Query(`SELECT route,COUNT(*),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected')),0),COALESCE(SUM(rows),0) FROM extract_tasks WHERE extraction_id=? GROUP BY route`, report.Summary.ID)
+	rows, err := s.db.Query(`SELECT route,COUNT(*),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked')),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(rows),0) FROM extract_tasks WHERE extraction_id=? GROUP BY route`, report.Summary.ID)
 	if err != nil {
 		return report, err
 	}
 	for rows.Next() {
 		var c RouteCoverage
-		if err := rows.Scan(&c.Path, &c.Requests, &c.Collected, &c.Gaps, &c.Rows); err != nil {
+		if err := rows.Scan(&c.Path, &c.Requests, &c.Collected, &c.Gaps, &c.Parked, &c.Rows); err != nil {
 			rows.Close()
 			return report, err
 		}
@@ -164,6 +165,7 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 	if err != nil {
 		return report, err
 	}
+	read, left := map[int]bool{}, map[int]bool{} // areas with records ticked, and not
 	for _, r := range extractionRoutes() {
 		c := counts[r.Path]
 		c.Path = r.Path
@@ -174,6 +176,17 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 		}
 		if excluded := routeExcluded(r); excluded != "" {
 			c.Policy = excluded
+		}
+		chosen := routeChosen(r, report.Summary.Kinds)
+		for _, index := range scopeAreas(r) {
+			if !chosen {
+				left[index] = true
+			} else if !isSmallList(r) {
+				read[index] = true
+			}
+		}
+		if !chosen && c.Equivalent == "" && routeExcluded(r) == "" {
+			c.Policy = "Not ticked: read once you tick its kind and resume"
 		}
 		report.Routes = append(report.Routes, c)
 		if c.Requests > 0 {
@@ -188,6 +201,8 @@ func (s *Store) extractionReport() (ExtractionReport, error) {
 		switch {
 		case area.Gaps > 0:
 			area.Status = "api_requests_unresolved"
+		case report.Summary.ID > 0 && left[i] && !read[i]:
+			area.Status = "not_ticked"
 		case area.Collected > 0:
 			area.Status = "api_data_saved_unverified"
 		case report.Summary.ID > 0:

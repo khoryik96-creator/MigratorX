@@ -77,7 +77,26 @@ async function start(demo, pilotMode = false) {
         await page.getByRole('button', { name: 'Download original responses', exact: true }).click();
         if ((await zipDownload).suggestedFilename() !== 'jobadder-original-responses.zip')
             throw Error('Original response export unavailable');
-        await page.getByRole('button', {name:'Start full API extraction',exact:true}).click();
+        // Companies only first; the rest is set aside, then fetched on Resume.
+        const kind = name => page.locator(`input[name="kind"][value="${name}"]`);
+        for (const name of ['companies','candidates','notes','files','other']) await kind(name).uncheck();
+        for (const name of ['contacts','jobs','placements']) await expect(kind(name)).not.toBeChecked();
+        await page.getByRole('button', {name:'Start extraction',exact:true}).click();
+        await expect(page.locator('#error')).toContainText('Tick at least one kind of record');
+        await kind('contacts').check();
+        await expect(kind('companies')).toBeChecked();
+        await kind('contacts').uncheck();
+        if (screenshots) await page.locator('#extraction-section').screenshot({path:path.join(screenshots,'pick-types.png')});
+        await page.getByRole('button', {name:'Start extraction',exact:true}).click();
+        await expect(page.locator('#extraction-status')).toHaveText('api pass finished',{timeout:45000});
+        await expect(page.locator('#extraction-current')).toContainText('Finished what you ticked');
+        await expect(page.locator('#kinds-waiting')).toContainText('set aside');
+        await expect(page.locator('#extraction-metrics strong').nth(1)).toHaveText('0');
+        await expect(kind('candidates')).not.toBeChecked();
+        if (screenshots) await page.locator('#extraction-section').screenshot({path:path.join(screenshots,'types-finished.png')});
+        for (const name of ['placements','candidates','notes','files','other']) await kind(name).check();
+        await kind('contacts').check();
+        await page.getByRole('button', {name:'Resume extraction / retry gaps',exact:true}).click();
         await page.getByRole('button', {name:'Pause extraction',exact:true}).click();
         await expect(page.locator('#extraction-status')).toHaveText('paused',{timeout:15000});
         await page.getByRole('button', {name:'Resume extraction / retry gaps',exact:true}).click();

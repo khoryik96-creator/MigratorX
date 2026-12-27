@@ -3,6 +3,24 @@ let downloadPlanKey = '';
 let extraction = {}, extractionHealthy = false, uploadBusy = false;
 const readable = text => (text || '').replaceAll('_', ' ');
 const formatBytes = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes/1024).toFixed(1)} KB` : bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` : `${(bytes / 1048576).toFixed(1)} MB`;
+const kindNeeds = {contacts:['companies'], jobs:['companies'], placements:['jobs','companies']};
+const kindBoxes = [...document.querySelectorAll('input[name="kind"]')];
+const tickedKinds = () => kindBoxes.filter(box => box.checked).map(box => box.value);
+let shownKinds = '';
+// Shows what the saved extraction was last started with, once: ticks changed
+// since then stay as the person left them.
+function showKinds(summary) {
+    const key = summary.id ? `${summary.id}:${(summary.kinds || []).join()}` : '';
+    if (key === shownKinds) return;
+    shownKinds = key;
+    for (const box of kindBoxes) box.checked = !summary.kinds || summary.kinds.includes(box.value);
+}
+for (const box of kindBoxes) box.addEventListener('change', () => {
+    for (const other of kindBoxes) {
+        if (box.checked && kindNeeds[box.value]?.includes(other.value)) other.checked = true;
+        if (!box.checked && kindNeeds[other.value]?.includes(box.value)) other.checked = false;
+    }
+});
 function renderExtraction() {
     const summary = extraction.summary || {};
     const blocked = !healthy || !extractionHealthy || state.running || state.connecting || state.transferring || busy || uploadBusy || coolingDown();
@@ -16,6 +34,14 @@ function renderExtraction() {
     $('extract-start').disabled = blocked || !state.connected || pilot || legacy;
     $('pilot-start').disabled = blocked || !state.connected || !state.verifiedAgency || Boolean(summary.id);
     $('pilot-setup').hidden = Boolean(summary.id);
+    showKinds(summary);
+    $('extract-kinds').hidden = pilot || legacy;
+    $('extract-kinds').disabled = blocked;
+    $('kinds-waiting').hidden = !summary.parked;
+    $('kinds-waiting').textContent = `${(summary.parked || 0).toLocaleString()} known requests are set aside because their type is not ticked.`;
+    $('extract-start').textContent = summary.id ? 'Start over from the beginning' : 'Start extraction';
+    $('extract-start').classList.toggle('primary', !summary.id);
+    $('extract-resume').classList.toggle('primary', Boolean(summary.id));
     $('pilot-connect-first').hidden = !state.connected || !!state.verifiedAgency;
     $('source-submit').disabled = blocked || pilot;
     $('extract-resume').disabled = blocked || !state.connected || !summary.id || legacy;
@@ -49,8 +75,11 @@ $('pilot-form').addEventListener('submit', event => {
         await refreshExtraction();
     });
 });
-$('extract-start').addEventListener('click', () => action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:false});await refreshExtraction();}));
-$('extract-resume').addEventListener('click', () => action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:true});await refreshExtraction();}));
+$('extract-start').addEventListener('click', () => {
+    if (extraction.summary?.id && !confirm('Start over and download everything ticked again? To continue, or to get more types, press Cancel and use Resume.')) return;
+    action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:false,kinds:tickedKinds()});await refreshExtraction();});
+});
+$('extract-resume').addEventListener('click', () => action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:true,...(extraction.summary?.pilotCandidateIds?.length ? {} : {kinds:tickedKinds()})});await refreshExtraction();}));
 $('source-upload').addEventListener('submit', e => {
     e.preventDefault();
     if (uploadBusy) return;

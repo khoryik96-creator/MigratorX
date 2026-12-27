@@ -12,9 +12,18 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Resume     bool     `json:"resume"`
 		Candidates []string `json:"pilotCandidateIds"`
+		Kinds      []string `json:"kinds"` // what to extract (none: as before, or everything)
 	}
 	if !input(w, r, &in) {
 		return
+	}
+	var kinds []string
+	if in.Kinds != nil && in.Candidates == nil {
+		var err error
+		if kinds, err = chosenKinds(in.Kinds); err != nil {
+			failure(w, err.Error())
+			return
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -81,6 +90,16 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if kinds != nil {
+		pilot, err := a.store.pilotSelection(id)
+		if err == nil && len(pilot) == 0 {
+			err = a.store.choose(id, kinds, extractionRoutes())
+		}
+		if err != nil {
+			workspaceFailure(w)
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.running = true
@@ -93,6 +112,9 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 		defer a.work.Done()
 		err := extract(ctx, a.store, c, id, extractionRoutes(), func(label string) { a.mu.Lock(); a.current = label; a.mu.Unlock() })
 		status, message := "api_pass_finished", "API pass finished. Review coverage, inaccessible resources and provider-export requirements. This is not a verified full-account backup."
+		if summary, e := a.store.ExtractionStatus(); err == nil && e == nil && summary.Parked > 0 {
+			message = "Finished what you ticked. To get more, tick it and press Resume: nothing already saved is downloaded again."
+		}
 		if err != nil {
 			status = "paused"
 			message = "Extraction paused. Completed checkpoints are saved; check the connection and resume."

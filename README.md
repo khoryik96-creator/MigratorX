@@ -10,7 +10,7 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `f9cc64e575c5830b80a919ae638b992c509a6762f89676ba68f30d7ad4f70bc9` (also in `SHA256SUMS`) |
+> | SHA-256 | `fb2ae5d0d9d318f7742dd03f3f9853935748ee7ea0acd6430a27b1b237b278a1` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com`, JobAdder's object-storage redirects and, if you use **Send to HyPlug**, the HyPlug address you enter; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
@@ -44,6 +44,27 @@ continues from where it stopped. The code is kept encrypted in the workspace
 and can do nothing in HyPlug except send the export; revoke it there at any
 time.
 
+## Choose what to extract
+
+Tick the record types you want before **Start extraction**: companies,
+contacts, candidates, jobs and applications, placements and invoices, notes,
+CVs and other files, and everything else. Everything is ticked at first.
+
+- Contacts and jobs also tick companies, and placements also tick jobs,
+  because HyPlug attaches them to each other.
+- Files come only for the record types ticked. They take the longest, so they
+  are best left for last.
+- Dropdown values, custom field names and users always come along.
+- To get more later, tick it and press **Resume extraction / retry gaps**.
+  What is already saved is kept and not downloaded again. This also works on
+  an extraction started before this choice existed: requests of types you
+  untick are set aside, not lost.
+- After each round, **Send to HyPlug** sends only what is new. In HyPlug, wait
+  with **Make live** until everything you want has been sent.
+
+Resume does not look for records added or changed in JobAdder since a list was
+saved.
+
 ## Windows: run the packaged tool
 
 1. Extract the ZIP to a local folder. Keep the executable, launchers and this
@@ -53,10 +74,12 @@ time.
 3. Double-click **Start.bat** for your real account. Keep the console open.
 4. Choose a private workspace passphrase of at least 8 characters. Keep it in
    your password manager; there is no recovery if it is lost.
-5. Connect JobAdder as described below, then click **Start new inventory** for counts or **Start full API extraction**.
+5. Connect JobAdder as described below, then click **Start new inventory** for counts or tick
+   **What to extract** and click **Start extraction**.
 6. Use **Pause** and **Resume extraction / retry gaps** to continue saved work.
    Keep the console open during extraction. Reopening the same workspace does
-   not refetch completed checkpoints. A new extraction deliberately reads again.
+   not refetch completed checkpoints. **Start over from the beginning**
+   deliberately reads everything ticked again.
 7. Review **30-area coverage**, **API route coverage** and unresolved requests.
    Add any JobAdder/provider exports under **Add provider exports**.
 8. Pause work. In Chrome/Edge, **Save or resume export to folder** saves each ZIP. If interrupted, choose the same parent folder with the extraction unchanged. Completed ZIPs are checked and reused. Alternatively, choose

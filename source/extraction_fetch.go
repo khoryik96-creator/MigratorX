@@ -70,14 +70,14 @@ func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, next *Extract
 			return err
 		}
 	}
-	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain) VALUES(?,?,?,?,?,?)`)
+	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status) VALUES(?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer queue.Close()
 	for _, v := range index.Tasks {
 		bindings, _ := json.Marshal(v.Bindings)
-		if _, err = queue.Exec(t.Export, taskKey(v.Path), v.Route, v.Path, bindings, v.Chain); err != nil {
+		if _, err = queue.Exec(t.Export, taskKey(v.Path), v.Route, v.Path, bindings, v.Chain, queuedStatus(v)); err != nil {
 			return err
 		}
 	}
@@ -206,6 +206,12 @@ func extract(ctx context.Context, s *Store, c *Client, id int64, routes []Extrac
 	} else {
 		seeds = seedTasks(id, routes)
 	}
+	kinds, err := s.chosen(id)
+	if err != nil {
+		return err
+	}
+	parked := parkedRoutes(routes, kinds)
+	park(seeds, parked)
 	if err := s.EnqueueTasks(seeds); err != nil {
 		return err
 	}
@@ -229,7 +235,7 @@ func extract(ctx context.Context, s *Store, c *Client, id int64, routes []Extrac
 			return errors.New("saved route is not in the bundled allowlist")
 		}
 		progress(r.Family)
-		if err = extractTask(ctx, s, c, t, r, routes, len(pilot) > 0); err != nil {
+		if err = extractTask(ctx, s, c, t, r, routes, parked, len(pilot) > 0); err != nil {
 			status, code := "failed", t.HTTP
 			var cooldown *CooldownError
 			var httpErr *extractHTTPError
@@ -258,7 +264,7 @@ func extract(ctx context.Context, s *Store, c *Client, id int64, routes []Extrac
 	}
 }
 
-func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r ExtractRoute, routes []ExtractRoute, pilot bool) error {
+func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r ExtractRoute, routes []ExtractRoute, parked map[string]bool, pilot bool) error {
 	res, code, err := c.open(ctx, t.Path, r.Binary)
 	t.HTTP = code
 	if err != nil {
@@ -316,6 +322,7 @@ func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r Extr
 			return err
 		}
 	}
+	park(indexed.Tasks, parked)
 	return s.commitPage(t, b, indexed, next, rows, offset)
 }
 

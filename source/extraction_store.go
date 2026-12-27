@@ -15,6 +15,7 @@ func initExtraction(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS extractions(id INTEGER PRIMARY KEY,source TEXT NOT NULL,status TEXT NOT NULL,started TEXT NOT NULL,finished TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS extract_integrity(extraction_id INTEGER PRIMARY KEY,version INTEGER NOT NULL,source_account_key TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_pilot(extraction_id INTEGER PRIMARY KEY,candidate_ids BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS extract_kinds(extraction_id INTEGER PRIMARY KEY,kinds BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_tasks(id INTEGER PRIMARY KEY,extraction_id INTEGER NOT NULL,task_key TEXT NOT NULL,route TEXT NOT NULL,path TEXT NOT NULL,bindings BLOB NOT NULL,chain TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',http INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,blob_id TEXT,rows INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',UNIQUE(extraction_id,task_key));
  CREATE INDEX IF NOT EXISTS extract_task_pending ON extract_tasks(extraction_id,status,id);
  CREATE TABLE IF NOT EXISTS extract_fetches(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,blob_id TEXT NOT NULL,native INTEGER NOT NULL DEFAULT 0,metadata BLOB NOT NULL,observed TEXT NOT NULL);
@@ -51,6 +52,7 @@ type ExtractionSummary struct {
 	IntegrityVersion int      `json:"integrityVersion"`
 	SourceAccountKey string   `json:"sourceAccountKey,omitempty"`
 	PilotIDs         []string `json:"pilotCandidateIds,omitempty"`
+	Kinds            []string `json:"kinds,omitempty"`
 	ID               int64    `json:"id"`
 	Source           string   `json:"sourceFingerprint"`
 	Status           string   `json:"status"`
@@ -58,6 +60,7 @@ type ExtractionSummary struct {
 	Finished         string   `json:"finishedAt,omitempty"`
 	Tasks            int64    `json:"tasks"`
 	Pending          int64    `json:"pending"`
+	Parked           int64    `json:"parked"`
 	Collected        int64    `json:"collected"`
 	Gaps             int64    `json:"gaps"`
 	Records          int64    `json:"records"`
@@ -104,14 +107,14 @@ func (s *Store) EnqueueTasks(tasks []ExtractTask) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain) VALUES(?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status) VALUES(?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range tasks {
 		raw, _ := json.Marshal(t.Bindings)
-		if _, err := stmt.Exec(t.Export, taskKey(t.Path), t.Route, t.Path, raw, t.Chain); err != nil {
+		if _, err := stmt.Exec(t.Export, taskKey(t.Path), t.Route, t.Path, raw, t.Chain, queuedStatus(t)); err != nil {
 			return err
 		}
 	}
@@ -155,7 +158,10 @@ func (s *Store) ExtractionStatus() (ExtractionSummary, error) {
 	if r.PilotIDs, err = s.pilotSelection(r.ID); err != nil {
 		return r, err
 	}
-	err = s.db.QueryRow(`SELECT COUNT(*),COALESCE(SUM(status IN ('pending','running')),0),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected')),0) FROM extract_tasks WHERE extraction_id=?`, r.ID).Scan(&r.Tasks, &r.Pending, &r.Collected, &r.Gaps)
+	if r.Kinds, err = s.chosen(r.ID); err != nil {
+		return r, err
+	}
+	err = s.db.QueryRow(`SELECT COALESCE(SUM(status<>'parked'),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(status IN ('pending','running')),0),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked')),0) FROM extract_tasks WHERE extraction_id=?`, r.ID).Scan(&r.Tasks, &r.Parked, &r.Pending, &r.Collected, &r.Gaps)
 	if err != nil {
 		return r, err
 	}

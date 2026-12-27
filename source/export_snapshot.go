@@ -13,7 +13,7 @@ func initExportSnapshot(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	for _, table := range []string{"blobs", "extractions", "extract_pilot", "extract_integrity", "extract_tasks", "extract_fetches", "extract_records", "extract_edges", "source_imports", "source_members", "source_rows"} {
+	for _, table := range []string{"blobs", "extractions", "extract_pilot", "extract_kinds", "extract_integrity", "extract_tasks", "extract_fetches", "extract_records", "extract_edges", "source_imports", "source_members", "source_rows"} {
 		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
 			query := fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS export_%s_%s AFTER %s ON %s BEGIN UPDATE export_snapshot SET revision=revision+1 WHERE id=1; END", table, op, op, table)
 			if _, err := db.Exec(query); err != nil {
