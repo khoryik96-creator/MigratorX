@@ -87,8 +87,20 @@ Press **Catch up with JobAdder** whenever you like after the first extraction,
 and once more right before you switch over. It reads the lists again, compares
 every record with what is saved, and saves only those that are new or changed,
 plus new CVs and files. Files already saved are not downloaded again, and
-**Send to HyPlug** then sends only the difference. HyPlug updates the records
-it has and adds the new ones.
+**Send to HyPlug** then sends only the difference.
+
+What HyPlug does with a difference is decided there:
+
+- New people, companies, contacts, jobs, placements, notes and files are added.
+- Candidates still waiting in the JobAdder archive are updated.
+- A candidate already brought into HyPlug is left as they are. Later changes,
+  notes and CVs from JobAdder stay in the archive and do not reach their live
+  profile. So catch up before bringing people in, or make those changes in
+  HyPlug.
+- Contacts already live are left as they are, and a company already there only
+  has its empty fields filled in.
+- Jobs are updated unless someone changed them in HyPlug. Placements are
+  updated to match JobAdder.
 
 - **Resume** only finishes what was started; it does not look for changes.
 - The lists have to be read once in full first. If not, the tool says to press

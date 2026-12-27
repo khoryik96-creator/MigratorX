@@ -84,6 +84,26 @@ func TestCatchingUpKeepsOnlyWhatIsNewOrChanged(t *testing.T) {
 	if !strings.Contains(string(raw), `Renamed \u003cA\u0026B\u003e`) {
 		t.Error("changed record not saved as sent")
 	}
+	// HyPlug takes a candidate's own answer over a list's, then the newest.
+	for id, name := range b.renamed {
+		var blob, pointer string
+		if err := s.db.QueryRow(`SELECT r.blob_id,r.pointer FROM extract_records r JOIN extract_fetches f ON f.blob_id=r.blob_id JOIN extract_tasks t ON t.id=f.task_id
+			WHERE r.entity='candidates' AND r.source_id=? AND ((t.route='/candidates/{candidateId}' AND r.pointer='') OR (t.route='/candidates' AND r.pointer LIKE '/items/%'))
+			ORDER BY t.route='/candidates/{candidateId}' DESC, f.id DESC LIMIT 1`, strconv.Itoa(id)).Scan(&blob, &pointer); err != nil {
+			t.Fatal(err)
+		}
+		body, err := s.savedJSON(blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, ok := strings.CutPrefix(pointer, "/items/"); ok {
+			i, _ := strconv.Atoi(at)
+			body = collectionItems(body)[i]
+		}
+		if got := body.(map[string]any)["firstName"]; got != name {
+			t.Errorf("HyPlug would take %v, not %q", got, name)
+		}
+	}
 	if saved := blobCount(t, s) - before; saved > 15 {
 		t.Error("saved far more than the difference", saved)
 	}
