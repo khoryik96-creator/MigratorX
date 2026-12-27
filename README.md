@@ -93,10 +93,11 @@ What HyPlug does with a difference is decided there:
 
 - New people, companies, contacts, jobs, placements, notes and files are added.
 - Candidates still waiting in the JobAdder archive are updated.
-- A candidate already brought into HyPlug is left as they are. Later changes,
-  notes and CVs from JobAdder stay in the archive and do not reach their live
-  profile. So catch up before bringing people in, or make those changes in
-  HyPlug.
+- A candidate already brought into HyPlug gets their new notes and new CVs
+  (HyPlug 1.280.0 and later). When their profile is full, a newer CV takes the
+  place of their oldest one from JobAdder, which goes to HyPlug's Bin. Other
+  later changes stay in the archive: a new phone number or job title, or an
+  edit to a note already copied. Make those in HyPlug.
 - Contacts already live are left as they are, and a company already there only
   has its empty fields filled in.
 - Jobs are updated unless someone changed them in HyPlug. Placements are
