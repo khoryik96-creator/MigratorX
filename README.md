@@ -10,7 +10,7 @@
 > | | |
 > |---|---|
 > | Executable | `HiringPlugMigration.exe` (Windows x64 console app, Go 1.27.3, CGO disabled) |
-> | SHA-256 | `0086c39773efaf95240e12d3ca21d502974f611b9fb75b3f75d5474312586e95` (also in `SHA256SUMS`) |
+> | SHA-256 | `99945d08483b7fbdd8b8b9dafd4fee9af0a92209e3fd4065b3ea06cb21246e69` (also in `SHA256SUMS`) |
 > | Network | Talks only to `api.jobadder.com`, `id.jobadder.com`, JobAdder's object-storage redirects and, if you use **Send to HyPlug**, the HyPlug address you enter; the UI listens on `127.0.0.1` only |
 >
 > Download or clone the repository and keep the `.exe` and the `.bat`
@@ -81,8 +81,23 @@ many requests" the tool waits as long as it says, continues at half the speed
 and stays below the speed that was refused. Short outages are waited out for up
 to half an hour. Order: lists, then the rest of each record, then files.
 
-Resume does not look for records added or changed in JobAdder since a list was
-saved.
+## Catch up while people still use JobAdder
+
+Press **Catch up with JobAdder** whenever you like after the first extraction,
+and once more right before you switch over. It reads the lists again, compares
+every record with what is saved, and saves only those that are new or changed,
+plus new CVs and files. Files already saved are not downloaded again, and
+**Send to HyPlug** then sends only the difference. HyPlug updates the records
+it has and adds the new ones.
+
+- **Resume** only finishes what was started; it does not look for changes.
+- The lists have to be read once in full first. If not, the tool says to press
+  Resume.
+- It takes a fraction of the first extraction, but it is not instant: all lists
+  are read, and the file lists of companies, contacts, jobs and placements are
+  asked for again, because a new file does not always mark its record as
+  changed.
+- Something deleted in JobAdder is not deleted in HyPlug.
 
 ## Windows: run the packaged tool
 

@@ -26,6 +26,8 @@ type PageIndex struct {
 	Edges   []EdgeRef
 	Tasks   []ExtractTask
 	Listed  []ListedItem // whole records of a list page
+	Added   int          // of those, by a catch-up: new ones
+	Changed int          // and changed ones
 }
 
 func scalarID(v any) string {

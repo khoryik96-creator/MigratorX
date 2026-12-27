@@ -141,7 +141,7 @@ func (x *extraction) run(ctx context.Context, t ExtractTask) error {
 		return errors.New("saved route is not in the bundled allowlist")
 	}
 	x.progress(r.Family)
-	err := extractTask(ctx, x.s, x.c, t, r, x.routes, x.parked, x.pilot)
+	err := x.fetch(ctx, t, r)
 	if err == nil {
 		return nil
 	}

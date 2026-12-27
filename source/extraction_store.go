@@ -17,8 +17,11 @@ func initExtraction(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS extract_pilot(extraction_id INTEGER PRIMARY KEY,candidate_ids BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_kinds(extraction_id INTEGER PRIMARY KEY,kinds BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS extract_tasks(id INTEGER PRIMARY KEY,extraction_id INTEGER NOT NULL,task_key TEXT NOT NULL,route TEXT NOT NULL,path TEXT NOT NULL,bindings BLOB NOT NULL,chain TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',http INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,blob_id TEXT,rows INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',UNIQUE(extraction_id,task_key));
- CREATE TABLE IF NOT EXISTS extract_listed(extraction_id INTEGER NOT NULL,entity TEXT NOT NULL,source_id TEXT NOT NULL,blob_id TEXT NOT NULL,item INTEGER NOT NULL,size INTEGER NOT NULL,picture INTEGER NOT NULL,PRIMARY KEY(extraction_id,entity,source_id)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS extract_listed_pages(task_id INTEGER PRIMARY KEY);
+ DROP TABLE IF EXISTS extract_listed;
+ DROP TABLE IF EXISTS extract_listed_pages;
+ CREATE TABLE IF NOT EXISTS extract_items(extraction_id INTEGER NOT NULL,entity TEXT NOT NULL,source_id TEXT NOT NULL,blob_id TEXT NOT NULL,item INTEGER NOT NULL,size INTEGER NOT NULL,picture INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(extraction_id,entity,source_id)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS extract_item_pages(task_id INTEGER PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS extract_rounds(extraction_id INTEGER NOT NULL,round INTEGER NOT NULL,started TEXT NOT NULL,added INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(extraction_id,round));
  CREATE TABLE IF NOT EXISTS extract_checks(extraction_id INTEGER NOT NULL,route TEXT NOT NULL,result BLOB NOT NULL,PRIMARY KEY(extraction_id,route));
  CREATE TABLE IF NOT EXISTS extract_fetches(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL,blob_id TEXT NOT NULL,native INTEGER NOT NULL DEFAULT 0,metadata BLOB NOT NULL,observed TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS extract_fetch_task ON extract_fetches(task_id);
@@ -67,6 +70,15 @@ func initRanks(db *sql.DB) error {
 			}
 		}
 	}
+	var rounds bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('extract_tasks') WHERE name='round')`).Scan(&rounds); err != nil {
+		return err
+	}
+	if !rounds {
+		if _, err := tx.Exec(`ALTER TABLE extract_tasks ADD COLUMN round INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DROP INDEX IF EXISTS extract_task_pending; CREATE INDEX IF NOT EXISTS extract_task_order ON extract_tasks(extraction_id,status,rank,id); CREATE INDEX IF NOT EXISTS extract_task_route ON extract_tasks(extraction_id,route,status)`); err != nil {
 		return err
 	}
@@ -76,6 +88,7 @@ func initRanks(db *sql.DB) error {
 type ExtractTask struct {
 	PageDigest string            `json:"-"`
 	Rank       int               `json:"-"`
+	Round      int               `json:"-"` // the catch-up it belongs to (0: the first reading)
 	ID         int64             `json:"id"`
 	Export     int64             `json:"-"`
 	Route      string            `json:"route"`
@@ -104,6 +117,10 @@ type ExtractionSummary struct {
 	Parked           int64    `json:"parked"`
 	Covered          int64    `json:"covered"` // not asked again: the lists had it (see checks)
 	Collected        int64    `json:"collected"`
+	Round            int      `json:"round"` // the last catch-up, and what it found
+	RoundStarted     string   `json:"roundStartedAt,omitempty"`
+	Added            int64    `json:"added"`
+	Changed          int64    `json:"changed"`
 	Gaps             int64    `json:"gaps"`
 	Records          int64    `json:"records"`
 	Files            int64    `json:"files"`
@@ -149,14 +166,14 @@ func (s *Store) EnqueueTasks(tasks []ExtractTask) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank) VALUES(?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank,round) VALUES(?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range tasks {
 		raw, _ := json.Marshal(t.Bindings)
-		if _, err := stmt.Exec(t.Export, taskKey(t.Path), t.Route, t.Path, raw, t.Chain, queuedStatus(t), t.Rank); err != nil {
+		if _, err := stmt.Exec(t.Export, t.key(), t.Route, t.Path, raw, t.Chain, queuedStatus(t), t.Rank, t.Round); err != nil {
 			return err
 		}
 	}
@@ -174,7 +191,7 @@ func (s *Store) claim(export int64, upTo int) (ExtractTask, error) {
 	var t ExtractTask
 	var bindings []byte
 	t.Export = export
-	err = tx.QueryRow(`SELECT id,rank,route,path,bindings,chain,attempts FROM extract_tasks WHERE extraction_id=? AND status='pending' AND rank<=? ORDER BY rank,id LIMIT 1`, export, upTo).Scan(&t.ID, &t.Rank, &t.Route, &t.Path, &bindings, &t.Chain, &t.Attempts)
+	err = tx.QueryRow(`SELECT id,rank,round,route,path,bindings,chain,attempts FROM extract_tasks WHERE extraction_id=? AND status='pending' AND rank<=? ORDER BY rank,id LIMIT 1`, export, upTo).Scan(&t.ID, &t.Rank, &t.Round, &t.Route, &t.Path, &bindings, &t.Chain, &t.Attempts)
 	if err != nil {
 		return t, err
 	}
@@ -204,6 +221,10 @@ func (s *Store) ExtractionStatus() (ExtractionSummary, error) {
 		return r, err
 	}
 	if r.Kinds, err = s.chosen(r.ID); err != nil {
+		return r, err
+	}
+	err = s.db.QueryRow(`SELECT round,started,added,changed FROM extract_rounds WHERE extraction_id=? ORDER BY round DESC LIMIT 1`, r.ID).Scan(&r.Round, &r.RoundStarted, &r.Added, &r.Changed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return r, err
 	}
 	err = s.db.QueryRow(`SELECT COALESCE(SUM(status NOT IN ('parked','covered')),0),COALESCE(SUM(status='parked'),0),COALESCE(SUM(status='covered'),0),COALESCE(SUM(status IN ('pending','running')),0),COALESCE(SUM(status='collected'),0),COALESCE(SUM(status NOT IN ('pending','running','collected','parked','covered')),0) FROM extract_tasks WHERE extraction_id=?`, r.ID).Scan(&r.Tasks, &r.Parked, &r.Covered, &r.Pending, &r.Collected, &r.Gaps)

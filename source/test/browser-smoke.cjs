@@ -104,6 +104,14 @@ async function start(demo, pilotMode = false) {
         await expect(page.locator('#extraction-metrics')).toContainText('Native files saved');
         const metricValues = await page.locator('#extraction-metrics strong').allTextContents();
         if(Number(metricValues[1].replaceAll(',','')) < 2) throw Error('Native file extraction missing');
+        // Nothing changed in the synthetic account: catching up saves nothing.
+        const saved = await page.locator('#extraction-metrics strong').nth(1).textContent();
+        await page.getByRole('button', {name:'Catch up with JobAdder',exact:true}).click();
+        await expect(page.locator('#extraction-current')).toContainText('Caught up: 0 new and 0 changed',{timeout:45000});
+        await expect(page.locator('#extraction-status')).toHaveText('api pass finished',{timeout:4000});
+        await expect(page.locator('#catch-up-note')).toContainText('0 new and 0 changed records');
+        await expect(page.locator('#extraction-metrics strong').nth(1)).toHaveText(saved);
+        if (screenshots) await page.locator('#extraction-section').screenshot({path:path.join(screenshots,'caught-up.png')});
         await expect(page.locator('#scope-results tr')).toHaveCount(30);
         await expect(page.locator('#route-results tr')).toHaveCount(240);
         await page.getByRole('button', {name:'Prepare downloads',exact:true}).click();

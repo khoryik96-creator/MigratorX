@@ -21,7 +21,8 @@ type ListedItem struct {
 	Entity, ID string
 	Item       int // its place on the page
 	Size       int
-	Picture    bool // it links a photo or logo
+	Picture    bool   // it links a photo or logo
+	Digest     string // of what it says itself (see itemDigest)
 }
 
 // What a list is thought to say already about a route's answers.
@@ -97,56 +98,60 @@ func (c listClaim) waiting() string {
 	if c.Claim == noPicture {
 		picture = " AND l.picture=0"
 	}
-	return `SELECT t.id FROM extract_tasks t JOIN extract_listed l ON l.extraction_id=t.extraction_id AND l.entity=?3
+	// One asked for before (in a sample) is asked again when a catch-up finds
+	// it changed: HyPlug takes that answer over the list's.
+	return `SELECT t.id FROM extract_tasks t JOIN extract_items l ON l.extraction_id=t.extraction_id AND l.entity=?3
 		AND l.source_id=json_extract(CAST(t.bindings AS TEXT),'$.` + c.idParam() + `')` + picture + `
-		WHERE t.extraction_id=?1 AND t.route=?2 AND t.status='pending'`
+		WHERE t.extraction_id=?1 AND t.route=?2 AND t.status='pending'
+		AND (t.round=0 OR t.path NOT IN (SELECT path FROM extract_tasks WHERE extraction_id=?1 AND route=?2 AND status='collected'))`
 }
 
-// listedItems are the whole records of a page of a list a claim is about.
+// listedItems are the whole records of a list page.
 func listedItems(r ExtractRoute, body any) []ListedItem {
-	if len(r.Params) > 0 || !slices.ContainsFunc(listClaims, func(c listClaim) bool { return r.Path == "/"+c.Entity }) {
+	entity := listEntity(r)
+	if entity == "" {
 		return nil
 	}
 	out := []ListedItem{}
 	for i, row := range collectionItems(body) {
 		record, _ := row.(map[string]any)
-		id := ""
-		for key, entity := range sourceEntities {
-			if entity == r.Root && scalarID(record[key]) != "" {
-				id = scalarID(record[key])
-			}
-		}
+		id := itemID(entity, record)
 		if id == "" {
 			continue
 		}
 		raw, _ := json.Marshal(record)
 		links, _ := record["links"].(map[string]any)
-		out = append(out, ListedItem{r.Root, id, i, len(raw), !blank(links["photo"]) || !blank(links["logo"])})
+		out = append(out, ListedItem{entity, id, i, len(raw), !blank(links["photo"]) || !blank(links["logo"]), itemDigest(record)})
 	}
 	return out
 }
 
-func saveListed(tx *sql.Tx, t ExtractTask, b Blob, items []ListedItem) error {
-	if items == nil {
+func saveListed(tx *sql.Tx, t ExtractTask, b Blob, index PageIndex) error {
+	if index.Listed == nil {
 		return nil
 	}
-	for _, v := range items {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO extract_listed(extraction_id,entity,source_id,blob_id,item,size,picture) VALUES(?,?,?,?,?,?,?)`,
-			t.Export, v.Entity, v.ID, b.ID, v.Item, v.Size, v.Picture); err != nil {
+	for _, v := range index.Listed {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO extract_items(extraction_id,entity,source_id,blob_id,item,size,picture,digest) VALUES(?,?,?,?,?,?,?,?)`,
+			t.Export, v.Entity, v.ID, b.ID, v.Item, v.Size, v.Picture, v.Digest); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(`INSERT OR IGNORE INTO extract_listed_pages(task_id) VALUES(?)`, t.ID)
+	if index.Added+index.Changed > 0 {
+		if _, err := tx.Exec(`UPDATE extract_rounds SET added=added+?,changed=changed+? WHERE extraction_id=? AND round=?`, index.Added, index.Changed, t.Export, t.Round); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO extract_item_pages(task_id) VALUES(?)`, t.ID)
 	return err
 }
 
 // catchUpListed reads the list pages saved before this was kept.
 func (x *extraction) catchUpListed(ctx context.Context) error {
 	for _, r := range x.routes {
-		if listedItems(r, nil) == nil {
+		if listEntity(r) == "" {
 			continue
 		}
-		rows, err := x.s.db.Query(`SELECT id,blob_id FROM extract_tasks WHERE extraction_id=? AND route=? AND status='collected' AND id NOT IN (SELECT task_id FROM extract_listed_pages) ORDER BY id`, x.id, r.Path)
+		rows, err := x.s.db.Query(`SELECT id,blob_id FROM extract_tasks WHERE extraction_id=? AND route=? AND status='collected' AND blob_id IS NOT NULL AND id NOT IN (SELECT task_id FROM extract_item_pages) ORDER BY id`, x.id, r.Path)
 		if err != nil {
 			return err
 		}
@@ -181,7 +186,7 @@ func (x *extraction) catchUpListed(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			err = saveListed(tx, ExtractTask{ID: p.id, Export: x.id}, Blob{ID: p.blob}, listedItems(r, body))
+			err = saveListed(tx, ExtractTask{ID: p.id, Export: x.id}, Blob{ID: p.blob}, PageIndex{Listed: listedItems(r, body)})
 			if err == nil {
 				err = tx.Commit()
 			}
@@ -317,7 +322,7 @@ type sampled struct {
 
 // compare holds a route's sample against the lists (nil: it has none).
 func (x *extraction) compare(c listClaim) (*Check, error) {
-	rows, err := x.s.db.Query(`SELECT l.source_id,t.status,t.http,COALESCE(t.blob_id,''),l.blob_id,l.item FROM extract_tasks t JOIN extract_listed l
+	rows, err := x.s.db.Query(`SELECT l.source_id,t.status,t.http,COALESCE(t.blob_id,''),l.blob_id,l.item FROM extract_tasks t JOIN extract_items l
 		ON l.extraction_id=t.extraction_id AND l.entity=?3 AND l.source_id=json_extract(CAST(t.bindings AS TEXT),'$.`+c.idParam()+`')
 		WHERE t.extraction_id=?1 AND t.route=?2 AND t.rank=?4`, x.id, c.Route, c.Entity, rankSample)
 	if err != nil {

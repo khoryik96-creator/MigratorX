@@ -35,7 +35,11 @@ function timeLeft(summary) {
     const time = left < 90 ? `${Math.max(1, Math.round(left))} minutes` : `${Math.round(left / 60)} hours`;
     return `About ${Math.round(perMinute).toLocaleString()} requests a minute; what is known now takes roughly ${time} more. `;
 }
+let wasRunning = false;
 function renderExtraction() {
+    // The counts shown are from during the run: get the final ones at once.
+    if (wasRunning && !state.running) setTimeout(refreshExtraction, 0);
+    wasRunning = Boolean(state.running);
     const summary = extraction.summary || {};
     const blocked = !healthy || !extractionHealthy || state.running || state.connecting || state.transferring || busy || uploadBusy || coolingDown();
     $('extract-pause').hidden = !state.running || state.mode !== 'extraction';
@@ -59,6 +63,10 @@ function renderExtraction() {
     $('pilot-connect-first').hidden = !state.connected || !!state.verifiedAgency;
     $('source-submit').disabled = blocked || pilot;
     $('extract-resume').disabled = blocked || !state.connected || !summary.id || legacy;
+    $('extract-catch-up').hidden = !summary.id || pilot || legacy;
+    $('extract-catch-up').disabled = blocked || !state.connected;
+    $('catch-up-note').hidden = $('extract-catch-up').hidden;
+    $('catch-up-note').textContent = 'Catch up reads the lists again and saves only records and files that are new or changed since.' + (summary.round ? ` Last one started ${new Date(summary.roundStartedAt).toLocaleString()}: ${summary.added.toLocaleString()} new and ${summary.changed.toLocaleString()} changed records.` : '');
     $('prepare-downloads').disabled = blocked;
     $('export-folder').hidden = !window.showDirectoryPicker;
     $('export-folder').disabled = blocked;
@@ -94,6 +102,7 @@ $('extract-start').addEventListener('click', () => {
     action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:false,kinds:tickedKinds()});await refreshExtraction();});
 });
 $('extract-resume').addEventListener('click', () => action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:true,...(extraction.summary?.pilotCandidateIds?.length ? {} : {kinds:tickedKinds()})});await refreshExtraction();}));
+$('extract-catch-up').addEventListener('click', () => action(async () => {$('extraction-downloads').hidden = true;await request('/api/extract', {resume:true,catchUp:true,kinds:tickedKinds()});await refreshExtraction();}));
 $('source-upload').addEventListener('submit', e => {
     e.preventDefault();
     if (uploadBusy) return;

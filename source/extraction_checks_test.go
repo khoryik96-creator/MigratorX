@@ -24,11 +24,17 @@ type bigAccount struct {
 	busy   int
 	most   int
 	before func(path string) *http.Response
+	// what people did since
+	renamed map[int]string
+	counted int
 }
 
 func (b *bigAccount) candidate(id int) map[string]any {
 	c := map[string]any{"candidateId": id, "firstName": "Person", "updatedAt": "2026-01-01T00:00:00Z",
-		"links": map[string]any{"self": "x", "videos": "x"}, "statistics": map[string]any{"applications": id}}
+		"links": map[string]any{"self": "x", "videos": "x"}, "statistics": map[string]any{"applications": id + b.counted}}
+	if name := b.renamed[id]; name != "" {
+		c["firstName"], c["updatedAt"] = name, "2026-02-02T00:00:00Z"
+	}
 	if id%3 == 0 {
 		c["skills"] = []any{map[string]any{"name": "Go"}}
 	}
@@ -271,7 +277,7 @@ func TestListsSavedBeforeAreUsed(t *testing.T) {
 	if _, err := runBig(t, s, b, false); !errors.As(err, &cooldown) {
 		t.Fatal("a day's wait did not stop the run", err)
 	}
-	if _, err := s.db.Exec(`DELETE FROM extract_listed; DELETE FROM extract_listed_pages; UPDATE extract_tasks SET rank=2 WHERE rank=1; DELETE FROM metadata WHERE key='retry_until'`); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM extract_items; DELETE FROM extract_item_pages; UPDATE extract_tasks SET rank=2 WHERE rank=1; DELETE FROM metadata WHERE key='retry_until'`); err != nil {
 		t.Fatal(err)
 	}
 	b.before = nil
@@ -291,7 +297,12 @@ func TestSeveralWorkersKeepGoingThroughThrottlingAndBadRecords(t *testing.T) {
 	seen := map[string]int{}
 	b := &bigAccount{n: 60}
 	b.before = func(path string) *http.Response {
-		time.Sleep(time.Millisecond)
+		b.mu.Lock()
+		alone := b.most < 2
+		b.mu.Unlock()
+		if alone { // long enough for the other workers to come along
+			time.Sleep(50 * time.Millisecond)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		seen[path]++

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Resume     bool     `json:"resume"`
+		CatchUp    bool     `json:"catchUp"` // with resume: read the lists again for what is new or changed
 		Candidates []string `json:"pilotCandidateIds"`
 		Kinds      []string `json:"kinds"` // what to extract (none: as before, or everything)
 	}
@@ -78,6 +80,24 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err = a.store.beginPilot(a.connection.Fingerprint, ids)
 	} else {
+		if in.CatchUp && in.Resume {
+			current, err := a.store.ExtractionStatus()
+			if err == nil && len(current.PilotIDs) > 0 {
+				failure(w, "A pilot cannot catch up. Use Start.bat for the full extraction.")
+				return
+			}
+			if err == nil {
+				err = a.store.startRound(a.connection.Fingerprint, kinds, extractionRoutes())
+			}
+			if errors.Is(err, errListsUnread) {
+				failure(w, err.Error())
+				return
+			}
+			if err != nil {
+				workspaceFailure(w)
+				return
+			}
+		}
 		id, err = a.store.BeginExtraction(a.connection.Fingerprint, in.Resume)
 	}
 	if err != nil {
@@ -114,7 +134,9 @@ func (a *App) startExtraction(w http.ResponseWriter, r *http.Request) {
 		defer a.work.Done()
 		err := extract(ctx, a.store, c, id, extractionRoutes(), func(label string) { a.mu.Lock(); a.current = label; a.mu.Unlock() })
 		status, message := "api_pass_finished", "API pass finished. Review coverage, inaccessible resources and provider-export requirements. This is not a verified full-account backup."
-		if summary, e := a.store.ExtractionStatus(); err == nil && e == nil && summary.Parked > 0 {
+		if summary, e := a.store.ExtractionStatus(); err == nil && e == nil && summary.Round > 0 {
+			message = fmt.Sprintf("Caught up: %d new and %d changed records found, and any new files saved. Press Send to HyPlug to pass on just the difference.", summary.Added, summary.Changed)
+		} else if err == nil && e == nil && summary.Parked > 0 {
 			message = "Finished what you ticked. To get more, tick it and press Resume: nothing already saved is downloaded again."
 		}
 		if err != nil {

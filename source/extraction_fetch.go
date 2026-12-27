@@ -67,14 +67,14 @@ func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, pages []Extra
 			return err
 		}
 	}
-	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank) VALUES(?,?,?,?,?,?,?,?)`)
+	queue, err := tx.Prepare(`INSERT OR IGNORE INTO extract_tasks(extraction_id,task_key,route,path,bindings,chain,status,rank,round) VALUES(?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer queue.Close()
 	add := func(v ExtractTask) (int64, error) {
 		bindings, _ := json.Marshal(v.Bindings)
-		done, err := queue.Exec(t.Export, taskKey(v.Path), v.Route, v.Path, bindings, v.Chain, queuedStatus(v), v.Rank)
+		done, err := queue.Exec(t.Export, v.key(), v.Route, v.Path, bindings, v.Chain, queuedStatus(v), v.Rank, v.Round)
 		if err != nil {
 			return 0, err
 		}
@@ -94,10 +94,10 @@ func (s *Store) commitPage(t ExtractTask, b Blob, index PageIndex, pages []Extra
 			break // an earlier page queued it, and the rest with it
 		}
 	}
-	if err = saveListed(tx, t, b, index.Listed); err != nil {
+	if err = saveListed(tx, t, b, index); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`UPDATE extract_tasks SET status='collected',http=200,blob_id=?,rows=?,message='' WHERE id=?`, b.ID, rows, t.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE extract_tasks SET status='collected',http=200,blob_id=NULLIF(?,''),rows=?,message='' WHERE id=?`, b.ID, rows, t.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -226,7 +226,19 @@ func nextPage(t ExtractTask, r ExtractRoute, v any) ([]ExtractTask, int64, int64
 	return pages, count, offset, nil
 }
 
-func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r ExtractRoute, routes []ExtractRoute, parked map[string]bool, pilot bool) error {
+func pageDigest(r ExtractRoute, v any) string {
+	if !r.Collection {
+		return ""
+	}
+	if object, ok := v.(map[string]any); ok {
+		v = object["items"]
+	}
+	canonical, _ := json.Marshal(v)
+	return taskKey(string(canonical))
+}
+
+func (x *extraction) fetch(ctx context.Context, t ExtractTask, r ExtractRoute) error {
+	s, c, routes := x.s, x.c, x.routes
 	res, code, err := c.open(ctx, t.Path, r.Binary)
 	t.HTTP = code
 	if err != nil {
@@ -242,6 +254,11 @@ func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r Extr
 			return err
 		}
 		return s.commitPage(t, b, PageIndex{}, nil, 0, 0)
+	}
+	if t.Round > 0 {
+		return fetchAgain(res, func(raw []byte) error {
+			return x.saveNew(ctx, t, r, raw, res.Header.Get("Content-Type"))
+		})
 	}
 	b, err := s.putBlob(ctx, res.Body, declaredLength(res))
 	if err != nil {
@@ -269,21 +286,14 @@ func extractTask(ctx context.Context, s *Store, c *Client, t ExtractTask, r Extr
 	if err != nil {
 		return err
 	}
-	if r.Collection {
-		items := v
-		if object, ok := v.(map[string]any); ok {
-			items = object["items"]
-		}
-		canonical, _ := json.Marshal(items)
-		t.PageDigest = taskKey(string(canonical))
-	}
+	t.PageDigest = pageDigest(r, v)
 	indexed := indexPage(t, r, v, routes)
-	if pilot {
+	if x.pilot {
 		if err := scopePilotPage(t, r, v, routes, &indexed); err != nil {
 			return err
 		}
 	}
-	park(indexed.Tasks, parked)
+	park(indexed.Tasks, x.parked)
 	indexed.Listed = listedItems(r, v)
 	return s.commitPage(t, b, indexed, pages, rows, offset)
 }
